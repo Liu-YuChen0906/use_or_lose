@@ -32,7 +32,7 @@ from lark_oapi.event.callback.model.p2_card_action_trigger import (
 )
 from requests.adapters import HTTPAdapter
 
-from .. import config, douyin, llm
+from .. import bilibili, config, douyin, llm
 from .. import messages as M
 from ..service import decide, handle_text
 from ..store import Item, Store
@@ -175,8 +175,28 @@ def schedule_unlock(item: Item, delay: float | None = None):
     t.start()
 
 
+def _bili_cookies() -> dict | None:
+    raw = store.kv_get("bili_cookies")
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except Exception:
+        return None
+
+
 def _prefetch_transcript(item: Item):
-    """收下抖音链接后，后台静默缓存逐字稿（需开启 ENABLE_DIGEST）。"""
+    """收下视频后，后台静默缓存逐字稿/字幕，不打扰用户。"""
+    if item.platform == "B站":
+        cookies = _bili_cookies()
+        if not cookies:
+            return
+        text = bilibili.fetch_subtitle(item.url, cookies)
+        if text:
+            store.set_transcript(item.id, text)
+            log.info("[bili] cached subtitle for item %s (%d chars)", item.id, len(text))
+        return
+
     if not config.ENABLE_DIGEST or item.platform != "抖音" or not douyin.is_available():
         return
     res = douyin.fetch_transcript(item.url)
@@ -190,16 +210,22 @@ def _prefetch_transcript(item: Item):
 
 
 def _ensure_digest(item: Item) -> Item:
-    """第 3 次及以上追问时，若开启 ENABLE_DIGEST 且有逐字稿，自动压成 30 秒精华版。"""
-    if (
-        not config.ENABLE_DIGEST
-        or item.keep_count < config.REASON_REQUIRED_AFTER
-        or item.summary
-        or not llm.is_configured()
-    ):
+    """第 3 次及以上追问时，有真实字幕/逐字稿则用 LLM 压成 30 秒精华版。
+    B 站自带公开 AI 字幕直接可用；抖音需开启 ENABLE_DIGEST。
+    """
+    if item.keep_count < config.REASON_REQUIRED_AFTER or item.summary or not llm.is_configured():
+        return item
+    if item.platform != "B站" and not config.ENABLE_DIGEST:
         return item
     transcript = item.transcript
-    if not transcript and item.platform == "抖音" and douyin.is_available():
+    if not transcript and item.platform == "B站":
+        cookies = _bili_cookies()
+        if cookies:
+            text = bilibili.fetch_subtitle(item.url, cookies)
+            if text:
+                store.set_transcript(item.id, text)
+                transcript = text
+    elif not transcript and item.platform == "抖音" and douyin.is_available():
         res = douyin.fetch_transcript(item.url)
         if res.text:
             store.set_transcript(item.id, res.text)
@@ -321,6 +347,114 @@ def _start_douyin_login(chat_id: str):
         _douyin_auth_lock.release()
 
 
+_bili_auth_lock = threading.Lock()
+
+
+def _bind_bili_sync(chat_id: str):
+    store.kv_set("bili_chat_id", chat_id)
+    store.kv_set("bili_auth_notified", "")
+    if not store.kv_get("bili_last_sync_s"):
+        store.kv_set("bili_last_sync_s", str(int(time.time())))
+
+
+def sync_bili_favorites(manual: bool = False, chat_id: str | None = None) -> int:
+    cookies = _bili_cookies()
+    target_chat = chat_id or store.kv_get("bili_chat_id")
+    if not cookies:
+        if manual and target_chat:
+            send_text(target_chat, "B 站尚未授权，发 /bili 扫码即可开启收藏夹 & 稍后再看自动同步。")
+        return 0
+    if not target_chat:
+        return 0
+    if manual and chat_id:
+        store.kv_set("bili_chat_id", chat_id)
+
+    last_s = int(store.kv_get("bili_last_sync_s") or 0)
+    query_min_s = max(0, last_s - 180) if last_s > 0 else 0
+    res = bilibili.fetch_recent_saves(cookies, min_time_s=query_min_s, limit=20)
+    if res.auth_required:
+        if manual:
+            send_text(target_chat, "B 站登录已过期，发 /bili 重新扫码即可恢复。")
+        elif not store.kv_get("bili_auth_notified"):
+            store.kv_set("bili_auth_notified", "1")
+            send_text(target_chat, "⚠️ B 站登录已过期，自动同步已暂停。发 /bili 重新扫码即可恢复。")
+        return 0
+    if res.error:
+        log.warning("[bili] sync failed: %s", res.error)
+        if manual:
+            send_text(target_chat, f"B 站同步失败：{res.error}")
+        return 0
+
+    store.kv_set("bili_auth_notified", "")
+    now_s = int(time.time())
+    max_ts = last_s
+    cats = store.list_categories(CH, target_chat)
+    added = 0
+    for fav in res.items:
+        if fav.saved_at > max_ts:
+            max_ts = fav.saved_at
+        item, dup = store.save_direct(CH, target_chat, fav.url, "B站", fav.title)
+        if dup:
+            continue
+        added += 1
+        send_card(target_chat, C.saved_card(item, cats, header_title=f"📥 同步自 B站{fav.source}"))
+        _pool.submit(_prefetch_transcript, item)
+
+    store.kv_set("bili_last_sync_s", str(max(max_ts, now_s)))
+    if added > 0:
+        log.info("[bili] synced %d new items", added)
+    return added
+
+
+def _start_bili_login(chat_id: str):
+    if not _bili_auth_lock.acquire(blocking=False):
+        send_text(chat_id, "已经有一轮 B 站扫码在进行中，扫刚才那张码就行。")
+        return
+    try:
+        cookies = _bili_cookies()
+        if bilibili.check_login(cookies):
+            _bind_bili_sync(chat_id)
+            send_text(chat_id, "✅ B 站当前已授权，已开启收藏夹 & 稍后再看自动同步。发 /sync 可立刻拉一次。")
+            return
+        res = bilibili.auth_begin()
+        if not res.ok:
+            send_text(chat_id, f"发起 B 站扫码失败：{res.error}")
+            return
+        if not send_image_file(chat_id, res.qr_image_path):
+            send_text(chat_id, "二维码上传失败，请检查飞书 im:resource 权限。")
+            return
+        send_text(chat_id, "用 B 站 App 扫上面二维码登录（支持相册识图），扫完等几秒自动生效。")
+
+        for _ in range(60):
+            time.sleep(2)
+            status, new_cookies = bilibili.auth_poll(res.qrcode_key)
+            if status == "ok" and new_cookies:
+                store.kv_set("bili_cookies", json.dumps(new_cookies))
+                _bind_bili_sync(chat_id)
+                send_text(
+                    chat_id,
+                    "✅ B 站授权成功！\n以后你在 B 站点的「收藏」和「稍后再看」每分钟都会自动同步到这里，后台自动缓存 AI 字幕，拖到第 3 次时直接给你 30 秒精华版！",
+                )
+                return
+            if status == "expired":
+                send_text(chat_id, "B 站二维码已过期，需要时再发 /bili 即可。")
+                return
+            if status == "failed":
+                send_text(chat_id, "B 站授权失败，请稍后重试 /bili。")
+                return
+        send_text(chat_id, "B 站二维码已超时，需要时再发 /bili 重新获取。")
+    finally:
+        _bili_auth_lock.release()
+
+
+def sync_all_manual(chat_id: str):
+    sync_douyin_favorites(manual=True, chat_id=chat_id)
+    if _bili_cookies():
+        added = sync_bili_favorites(manual=True, chat_id=chat_id)
+        if added == 0:
+            send_text(chat_id, "B 站收藏夹和稍后再看里暂时没有新增。")
+
+
 def tick():
     for item in store.due_items(CH):
         item = _ensure_digest(item)
@@ -337,14 +471,18 @@ def tick():
 def scheduler_loop():
     for item in store.asking_items(CH):
         schedule_unlock(item, delay=1)
-    last_sync_at = 0.0
+    last_dy_sync = 0.0
+    last_bili_sync = 0.0
     while True:
         try:
             tick()
             now = time.time()
-            if now - last_sync_at >= config.DOUYIN_SYNC_SECONDS:
-                last_sync_at = now
+            if now - last_dy_sync >= config.DOUYIN_SYNC_SECONDS:
+                last_dy_sync = now
                 sync_douyin_favorites(manual=False)
+            if now - last_bili_sync >= config.BILI_SYNC_SECONDS:
+                last_bili_sync = now
+                sync_bili_favorites(manual=False)
         except Exception:
             log.exception("tick failed")
         time.sleep(config.TICK_SECONDS)
@@ -373,8 +511,10 @@ def _handle_message_bg(msg, open_id: str | None):
         _pool.submit(_prefetch_transcript, r.saved_item)
     elif r.special == "douyin_auth":
         _pool.submit(_start_douyin_login, msg.chat_id)
-    elif r.special == "douyin_sync":
-        _pool.submit(sync_douyin_favorites, True, msg.chat_id)
+    elif r.special == "bili_auth":
+        _pool.submit(_start_bili_login, msg.chat_id)
+    elif r.special == "sync_all":
+        _pool.submit(sync_all_manual, msg.chat_id)
     elif r.view:
         send_card(msg.chat_id, render_view(msg.chat_id, r.view))
     else:

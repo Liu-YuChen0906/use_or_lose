@@ -197,6 +197,18 @@ class LifecycleTest(unittest.TestCase):
         self.s.kv_set("douyin_chat_id", self.chat)
         self.assertEqual(self.s.kv_get("douyin_chat_id"), self.chat)
 
+    def test_bilibili_helpers(self):
+        from app import bilibili
+
+        self.assertEqual(
+            bilibili.extract_bvid("https://www.bilibili.com/video/BV1xx411c7mD/?spm=123"),
+            "BV1xx411c7mD",
+        )
+        signed = bilibili._sign_wbi({"bvid": "BV1xx411c7mD", "cid": 12345}, "a" * 32)
+        self.assertIn("w_rid", signed)
+        self.assertIn("wts", signed)
+        self.assertEqual(len(signed["w_rid"]), 32)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -43,6 +43,7 @@ FEISHU_APP_SECRET = os.getenv("FEISHU_APP_SECRET", "")
 DOUYIN_CLI_BIN = os.getenv("DOUYIN_CLI_BIN", "douyin-open-cli")
 DOUYIN_CLI_TIMEOUT = int(os.getenv("DOUYIN_CLI_TIMEOUT", 20))
 DOUYIN_SYNC_SECONDS = int(os.getenv("DOUYIN_SYNC_SECONDS", 60))
+BILI_SYNC_SECONDS = int(os.getenv("BILI_SYNC_SECONDS", 60))
 
 # —— LLM 30 秒精华压缩（预留开关，默认关闭；待接入第三方视频解析 + 云端 ASR 后开启） ——
 ENABLE_DIGEST = os.getenv("ENABLE_DIGEST", "false").lower() in ("1", "true", "yes")
