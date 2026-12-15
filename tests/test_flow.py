@@ -126,12 +126,16 @@ class LifecycleTest(unittest.TestCase):
         self.assertEqual(out.item.status, "archived")
         self.assertEqual(len(self.s.list_archived(self.ch, self.chat)), 1)
 
-        # 确认所有卡片都能正常生成 JSON
-        self.assertIn("elements", C.saved_card(r2.saved_item, cats))
-        self.assertIn("body", C.list_card(self.s.list_open(self.ch, self.chat)))
-        self.assertIn("elements", C.categories_card(self.s.category_counts(self.ch, self.chat)))
-        self.assertIn("elements", C.archived_card(self.s.list_archived(self.ch, self.chat)))
-        self.assertIn("elements", C.stats_card(self.s.stats(self.ch, self.chat)))
+        # 确认所有卡片都能正常生成 JSON 2.0
+        for card in (
+            C.saved_card(r2.saved_item, cats),
+            C.list_card(self.s.list_open(self.ch, self.chat)),
+            C.categories_card(self.s.category_counts(self.ch, self.chat)),
+            C.archived_card(self.s.list_archived(self.ch, self.chat)),
+            C.stats_card(self.s.stats(self.ch, self.chat)),
+        ):
+            self.assertEqual(card["schema"], "2.0")
+            self.assertIn("elements", card["body"])
 
         # 用户 <-> 会话映射
         self.s.bind_user(self.ch, "ou_123", self.chat)

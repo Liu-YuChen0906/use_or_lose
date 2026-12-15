@@ -1,8 +1,4 @@
-"""飞书交互卡片：把机器人做成"装在聊天里的轻量软件"。
-
-所有页面（我的收藏 / 分类 / 已归档 / 战绩）都带底部导航栏，
-点按钮在原卡片上就地刷新，不刷屏。
-"""
+"""飞书交互卡片（统一 JSON 2.0）：简洁、极轻、原地刷新。"""
 import math
 import time
 from datetime import datetime
@@ -12,16 +8,30 @@ from .. import messages as M
 from ..store import Item
 
 
-def _btn(text: str, type_: str = "default", **extra) -> dict:
-    return {"tag": "button", "text": {"tag": "plain_text", "content": text}, "type": type_, **extra}
+def _btn(
+    text: str,
+    value: dict | None = None,
+    *,
+    url: str | None = None,
+    type_: str = "default",
+    size: str = "small",
+) -> dict:
+    behaviors = (
+        [{"type": "open_url", "default_url": url}]
+        if url
+        else [{"type": "callback", "value": value or {}}]
+    )
+    return {
+        "tag": "button",
+        "text": {"tag": "plain_text", "content": text},
+        "type": type_,
+        "size": size,
+        "behaviors": behaviors,
+    }
 
 
 def _md(content: str) -> dict:
-    return {"tag": "div", "text": {"tag": "lark_md", "content": content}}
-
-
-def _note(content: str) -> dict:
-    return {"tag": "note", "elements": [{"tag": "lark_md", "content": content}]}
+    return {"tag": "markdown", "content": content}
 
 
 def _header(title: str, template: str = "blue") -> dict:
@@ -29,73 +39,6 @@ def _header(title: str, template: str = "blue") -> dict:
 
 
 def _wrap(elements: list[dict], header: dict | None = None) -> dict:
-    card: dict = {"config": {"wide_screen_mode": True, "update_multi": True}, "elements": elements}
-    if header:
-        card["header"] = header
-    return card
-
-
-def _escape_md(text: str) -> str:
-    return (text or "").replace("[", "【").replace("]", "】")
-
-
-# —— 1. 追问卡片 & 结局卡片 ——
-def prompt_card(text: str, item: Item | None = None, unlocked: bool = False) -> dict:
-    if not item:
-        return _wrap([{"tag": "div", "text": {"tag": "plain_text", "content": text}}])
-    cat = f" · 🏷 {item.category}" if item.category else ""
-    elements: list[dict] = [
-        {"tag": "div", "text": {"tag": "plain_text", "content": text}},
-        {
-            "tag": "action",
-            "actions": [
-                _btn("🔗 打开看看", "default", url=item.url),
-                _btn("✅ 看完了", "primary", value={"action": "done", "item_id": item.id}),
-                _btn("🗑 不要了", "danger", value={"action": "drop", "item_id": item.id}),
-                *(
-                    [_btn("📌 留下", "default", value={"action": "keep", "item_id": item.id})]
-                    if unlocked
-                    else []
-                ),
-            ],
-        },
-    ]
-    return _wrap(elements, _header(f"⏳ 到期追问{cat}", "orange"))
-
-
-# —— 2. 收下时的快捷分类卡片 ——
-def saved_card(item: Item, categories: list[str], header_title: str = "📥 已收下") -> dict:
-    title = _escape_md(item.title)
-    cat_line = f"已归类：**{item.category}**" if item.category else "点个标签归类（不点也行）："
-    elements: list[dict] = [
-        _md(f"**[{item.platform}] [{title}]({item.url})**\n{M.EXPIRE_TXT()}后我来找你。\n\n{cat_line}"),
-        {
-            "tag": "action",
-            "actions": [
-                _btn(
-                    c,
-                    "primary" if item.category == c else "default",
-                    value={"action": "saved_cat", "item_id": item.id, "cat": c},
-                )
-                for c in categories
-            ],
-        },
-    ]
-    return _wrap(elements, _header(header_title, "turquoise"))
-
-
-def _btn2(text: str, value: dict, type_: str = "default", size: str = "small") -> dict:
-    """飞书卡片 JSON 2.0 按钮（可直接放进 column_set 分栏里）。"""
-    return {
-        "tag": "button",
-        "text": {"tag": "plain_text", "content": text},
-        "type": type_,
-        "size": size,
-        "behaviors": [{"type": "callback", "value": value}],
-    }
-
-
-def _wrap2(elements: list[dict], header: dict | None = None) -> dict:
     card: dict = {
         "schema": "2.0",
         "config": {"update_multi": True},
@@ -106,7 +49,62 @@ def _wrap2(elements: list[dict], header: dict | None = None) -> dict:
     return card
 
 
-# —— 3. 我的收藏（JSON 2.0 左右分栏：左大块标题，右小按钮原地展开操作） ——
+def _btn_rows(buttons: list[dict], per_row: int = 3) -> list[dict]:
+    """把按钮按每行 per_row 个排成紧凑的 column_set，手机端不乱换行。"""
+    rows = []
+    for i in range(0, len(buttons), per_row):
+        chunk = buttons[i : i + per_row]
+        rows.append(
+            {
+                "tag": "column_set",
+                "flex_mode": "none",
+                "horizontal_spacing": "small",
+                "columns": [{"tag": "column", "width": "auto", "elements": [b]} for b in chunk],
+            }
+        )
+    return rows
+
+
+def _escape_md(text: str) -> str:
+    return (text or "").replace("[", "【").replace("]", "】")
+
+
+# —— 1. 追问卡片 & 结局卡片 ——
+def prompt_card(text: str, item: Item | None = None, unlocked: bool = False) -> dict:
+    if not item:
+        return _wrap([_md(text)])
+    cat = f" · 🏷 {item.category}" if item.category else ""
+    buttons = [
+        _btn("🔗 打开看看", url=item.url),
+        _btn("✅ 看完了", {"action": "done", "item_id": item.id}, type_="primary"),
+        _btn("🗑 不要了", {"action": "drop", "item_id": item.id}, type_="danger"),
+    ]
+    if unlocked:
+        buttons.append(_btn("📌 留下", {"action": "keep", "item_id": item.id}))
+    elements = [_md(text), *_btn_rows(buttons, per_row=4)]
+    return _wrap(elements, _header(f"⏳ 到期追问{cat}", "orange"))
+
+
+# —— 2. 收下时的快捷分类卡片 ——
+def saved_card(item: Item, categories: list[str], header_title: str = "📥 已收下") -> dict:
+    title = _escape_md(item.title)
+    cat_line = f"已归类：**{item.category}**" if item.category else "点个标签归类（不点也行）："
+    buttons = [
+        _btn(
+            c,
+            {"action": "saved_cat", "item_id": item.id, "cat": c},
+            type_="primary" if item.category == c else "default",
+        )
+        for c in categories
+    ]
+    elements = [
+        _md(f"**[{item.platform}] [{title}]({item.url})**\n{M.EXPIRE_TXT()}后我来找你。\n\n{cat_line}"),
+        *_btn_rows(buttons, per_row=5),
+    ]
+    return _wrap(elements, _header(header_title, "turquoise"))
+
+
+# —— 3. 我的收藏（左右分栏：左大块标题，右小按钮原地展开操作） ——
 def list_card(items: list[Item], page: int = 0, category: str = "", expanded_id: int = 0) -> dict:
     total = len(items)
     if not category:
@@ -119,28 +117,18 @@ def list_card(items: list[Item], page: int = 0, category: str = "", expanded_id:
     elements: list[dict] = []
     if not items:
         empty = "这里空空的。清爽。" if not category else "这个分类下还没有倒计时的收藏。"
-        elements.append({"tag": "markdown", "content": empty})
+        elements.append(_md(empty))
         if category:
-            elements.append(
-                {
-                    "tag": "column_set",
-                    "flex_mode": "none",
-                    "horizontal_spacing": "small",
-                    "columns": [
-                        {
-                            "tag": "column",
-                            "width": "auto",
-                            "elements": [_btn2("← 全部收藏", {"action": "nav", "view": "list"})],
-                        },
-                        {
-                            "tag": "column",
-                            "width": "auto",
-                            "elements": [_btn2("🗂 切换分类", {"action": "nav", "view": "categories"})],
-                        },
+            elements.extend(
+                _btn_rows(
+                    [
+                        _btn("← 全部收藏", {"action": "nav", "view": "list"}),
+                        _btn("🗂 切换分类", {"action": "nav", "view": "categories"}),
                     ],
-                }
+                    per_row=2,
+                )
             )
-        return _wrap2(elements, _header(title, "indigo"))
+        return _wrap(elements, _header(title, "indigo"))
 
     page_size = config.PAGE_SIZE
     total_pages = max(1, math.ceil(total / page_size))
@@ -168,13 +156,10 @@ def list_card(items: list[Item], page: int = 0, category: str = "", expanded_id:
                         "weight": 5,
                         "vertical_align": "center",
                         "elements": [
-                            {
-                                "tag": "markdown",
-                                "content": (
-                                    f"**[{it.platform}] [{_escape_md(it.title)}]({it.url})**\n"
-                                    f"<font color='grey'>{tag}{cat_part}{renew_part}</font>"
-                                ),
-                            }
+                            _md(
+                                f"**[{it.platform}] [{_escape_md(it.title)}]({it.url})**\n"
+                                f"<font color='grey'>{tag}{cat_part}{renew_part}</font>"
+                            )
                         ],
                     },
                     {
@@ -182,7 +167,7 @@ def list_card(items: list[Item], page: int = 0, category: str = "", expanded_id:
                         "width": "auto",
                         "vertical_align": "center",
                         "elements": [
-                            _btn2(
+                            _btn(
                                 "▴" if is_open else "▾",
                                 {
                                     "action": "list_expand",
@@ -197,106 +182,44 @@ def list_card(items: list[Item], page: int = 0, category: str = "", expanded_id:
             }
         )
         if is_open:
-            elements.append(
-                {
-                    "tag": "column_set",
-                    "flex_mode": "none",
-                    "horizontal_spacing": "small",
-                    "columns": [
-                        {
-                            "tag": "column",
-                            "width": "auto",
-                            "elements": [
-                                _btn2(
-                                    "✅ 看完了",
-                                    {"action": "list_done", "item_id": it.id, "page": page, "cat": category},
-                                    type_="primary",
-                                )
-                            ],
-                        },
-                        {
-                            "tag": "column",
-                            "width": "auto",
-                            "elements": [
-                                _btn2(
-                                    "🏷 换分类",
-                                    {"action": "pick_cat", "item_id": it.id, "page": page, "cat": category},
-                                )
-                            ],
-                        },
-                        {
-                            "tag": "column",
-                            "width": "auto",
-                            "elements": [
-                                _btn2(
-                                    "🗑 不要了",
-                                    {"action": "list_drop", "item_id": it.id, "page": page, "cat": category},
-                                    type_="danger",
-                                )
-                            ],
-                        },
+            elements.extend(
+                _btn_rows(
+                    [
+                        _btn(
+                            "✅ 看完了",
+                            {"action": "list_done", "item_id": it.id, "page": page, "cat": category},
+                            type_="primary",
+                        ),
+                        _btn(
+                            "🏷 换分类",
+                            {"action": "pick_cat", "item_id": it.id, "page": page, "cat": category},
+                        ),
+                        _btn(
+                            "🗑 不要了",
+                            {"action": "list_drop", "item_id": it.id, "page": page, "cat": category},
+                            type_="danger",
+                        ),
                     ],
-                }
+                    per_row=3,
+                )
             )
 
-    footer_cols: list[dict] = []
+    footer_btns: list[dict] = []
     if page > 0:
-        footer_cols.append(
-            {
-                "tag": "column",
-                "width": "auto",
-                "elements": [
-                    _btn2("⬅️ 上一页", {"action": "list_page", "page": page - 1, "cat": category})
-                ],
-            }
-        )
+        footer_btns.append(_btn("⬅️ 上一页", {"action": "list_page", "page": page - 1, "cat": category}))
     if page < total_pages - 1:
-        footer_cols.append(
-            {
-                "tag": "column",
-                "width": "auto",
-                "elements": [
-                    _btn2("➡️ 下一页", {"action": "list_page", "page": page + 1, "cat": category})
-                ],
-            }
-        )
+        footer_btns.append(_btn("➡️ 下一页", {"action": "list_page", "page": page + 1, "cat": category}))
     if category:
-        footer_cols.append(
-            {
-                "tag": "column",
-                "width": "auto",
-                "elements": [_btn2("← 全部收藏", {"action": "nav", "view": "list"})],
-            }
-        )
-        footer_cols.append(
-            {
-                "tag": "column",
-                "width": "auto",
-                "elements": [_btn2("🗂 切换分类", {"action": "nav", "view": "categories"})],
-            }
-        )
+        footer_btns.append(_btn("← 全部收藏", {"action": "nav", "view": "list"}))
+        footer_btns.append(_btn("🗂 切换分类", {"action": "nav", "view": "categories"}))
     else:
-        footer_cols.append(
-            {
-                "tag": "column",
-                "width": "auto",
-                "elements": [_btn2("🗂 按分类看", {"action": "nav", "view": "categories"})],
-            }
-        )
+        footer_btns.append(_btn("🗂 按分类看", {"action": "nav", "view": "categories"}))
 
     elements.append({"tag": "hr"})
     if total_pages > 1:
-        elements.append({"tag": "markdown", "content": f"<font color='grey'>第 {page + 1} / {total_pages} 页</font>"})
-    elements.append(
-        {
-            "tag": "column_set",
-            "flex_mode": "none",
-            "horizontal_spacing": "small",
-            "columns": footer_cols,
-        }
-    )
-
-    return _wrap2(elements, _header(title, "indigo"))
+        elements.append(_md(f"<font color='grey'>第 {page + 1} / {total_pages} 页</font>"))
+    elements.extend(_btn_rows(footer_btns, per_row=4))
+    return _wrap(elements, _header(title, "indigo"))
 
 
 # —— 4. 给单条收藏选分类 ——
@@ -305,14 +228,14 @@ def pick_category_card(item: Item, categories: list[str], back_page: int, back_c
     cat_buttons = [
         _btn(
             c,
-            "primary" if item.category == c else "default",
-            value={
+            {
                 "action": "set_cat",
                 "item_id": item.id,
                 "new_cat": c,
                 "page": back_page,
                 "cat": back_cat,
             },
+            type_="primary" if item.category == c else "default",
         )
         for c in categories
     ]
@@ -320,8 +243,7 @@ def pick_category_card(item: Item, categories: list[str], back_page: int, back_c
         cat_buttons.append(
             _btn(
                 "取消分类",
-                "default",
-                value={
+                {
                     "action": "set_cat",
                     "item_id": item.id,
                     "new_cat": "",
@@ -332,17 +254,9 @@ def pick_category_card(item: Item, categories: list[str], back_page: int, back_c
         )
     elements: list[dict] = [
         _md(f"给 **「{_escape_md(item.title)}」** 选个分类：\n当前：**{cur}**"),
-        {"tag": "action", "actions": cat_buttons},
-        {
-            "tag": "action",
-            "actions": [
-                _btn(
-                    "← 返回列表",
-                    "default",
-                    value={"action": "list_page", "page": back_page, "cat": back_cat},
-                )
-            ],
-        },
+        *_btn_rows(cat_buttons, per_row=3),
+        {"tag": "hr"},
+        *_btn_rows([_btn("← 返回列表", {"action": "list_page", "page": back_page, "cat": back_cat})], per_row=1),
     ]
     return _wrap(elements, _header("🏷 选择分类", "turquoise"))
 
@@ -355,17 +269,15 @@ def categories_card(cat_counts: list[tuple[str, int]]) -> dict:
         buttons.append(
             _btn(
                 label,
-                "primary" if count > 0 and name != "__none__" else "default",
-                value={"action": "list_page", "page": 0, "cat": name},
+                {"action": "list_page", "page": 0, "cat": name},
+                type_="primary" if count > 0 and name != "__none__" else "default",
             )
         )
     elements: list[dict] = [
         _md("点一个分类，查看里面还在倒计时的收藏："),
-        {"tag": "action", "actions": buttons},
-        {
-            "tag": "action",
-            "actions": [_btn("← 返回全部收藏", "default", value={"action": "nav", "view": "list"})],
-        },
+        *_btn_rows(buttons, per_row=3),
+        {"tag": "hr"},
+        *_btn_rows([_btn("← 返回全部收藏", {"action": "nav", "view": "list"})], per_row=1),
     ]
     return _wrap(elements, _header("🗂 分类", "wathet"))
 
@@ -390,17 +302,22 @@ def archived_card(items: list[Item], page: int = 0) -> dict:
         dt = datetime.fromtimestamp(it.closed_at or it.created_at).strftime("%m-%d %H:%M")
         cat_part = f"🏷 {it.category} · " if it.category else ""
         drag_part = f" · 拖了{it.keep_count}次终于看完" if it.keep_count else ""
-        elements.append(_md(f"**[{it.platform}] [{_escape_md(it.title)}]({it.url})**"))
-        elements.append(_note(f"{cat_part}归档于 {dt}{drag_part}"))
+        elements.append(
+            _md(
+                f"**[{it.platform}] [{_escape_md(it.title)}]({it.url})**\n"
+                f"<font color='grey'>{cat_part}归档于 {dt}{drag_part}</font>"
+            )
+        )
 
     if total_pages > 1:
         pager = []
         if page > 0:
-            pager.append(_btn("⬅️ 上一页", "default", value={"action": "arch_page", "page": page - 1}))
+            pager.append(_btn("⬅️ 上一页", {"action": "arch_page", "page": page - 1}))
         if page < total_pages - 1:
-            pager.append(_btn("➡️ 下一页", "default", value={"action": "arch_page", "page": page + 1}))
-        elements.append(_note(f"第 {page + 1} / {total_pages} 页"))
-        elements.append({"tag": "action", "actions": pager})
+            pager.append(_btn("➡️ 下一页", {"action": "arch_page", "page": page + 1}))
+        elements.append({"tag": "hr"})
+        elements.append(_md(f"<font color='grey'>第 {page + 1} / {total_pages} 页</font>"))
+        elements.extend(_btn_rows(pager, per_row=2))
 
     return _wrap(elements, _header(title, "green"))
 
@@ -427,7 +344,6 @@ def stats_card(s: dict) -> dict:
             f"一共收过 **{total}** 条\n\n"
             f"✅ 看完 **{done}**　🗑 扔掉 **{dropped}**　💨 过期 **{expired}**　⏳ 倒计时 **{open_n}**\n"
             f"近 7 天：收下 {s.get('week_saved', 0)} 条，看完 {s.get('week_archived', 0)} 条\n\n"
-            f"_{comment}_"
+            f"<font color='grey'>{comment}</font>"
         )
-    elements = [_md(body)]
-    return _wrap(elements, _header("📊 收藏战绩", "purple"))
+    return _wrap([_md(body)], _header("📊 收藏战绩", "purple"))
