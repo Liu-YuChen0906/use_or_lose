@@ -5,6 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+User=root
 WorkingDirectory=/opt/expiring-saves
 ExecStart=/opt/expiring-saves/.venv/bin/python main.py feishu
 Restart=always
@@ -12,6 +13,8 @@ RestartSec=3
 CPUQuota=30%
 MemoryMax=250M
 Environment=PYTHONUNBUFFERED=1
+Environment=HOME=/root
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
 
 [Install]
 WantedBy=multi-user.target

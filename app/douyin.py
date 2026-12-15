@@ -57,6 +57,14 @@ def _run_cli(*args: str) -> dict:
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": {"code": "TIMEOUT", "message": "CLI 执行超时"}}
     raw = (proc.stdout or proc.stderr or "").strip()
+    # auth login --begin 会在 JSON 前后输出 ASCII 二维码和提示行，逐行找 JSON 对象
+    for line in reversed(raw.splitlines()):
+        s = line.strip()
+        if s.startswith("{") and s.endswith("}"):
+            try:
+                return json.loads(s)
+            except json.JSONDecodeError:
+                pass
     try:
         return json.loads(raw) if raw else {"ok": False, "error": {"code": "EMPTY", "message": ""}}
     except json.JSONDecodeError:
