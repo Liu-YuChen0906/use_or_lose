@@ -100,16 +100,30 @@ def auth_poll(sess: XhsLoginSession) -> tuple[str, dict | None]:
     """返回 (status, cookies)，status 为 'ok' | 'pending' | 'failed'。"""
     try:
         from xhs_cli.client import XhsClient
-        from xhs_cli.qr_login import QR_CONFIRMED, _build_saved_cookies, _complete_confirmed_session
+        from xhs_cli.qr_login import (
+            QR_CONFIRMED,
+            _apply_session_cookies,
+            _build_saved_cookies,
+            _complete_confirmed_session,
+            _resolved_user_id,
+        )
 
         with XhsClient(dict(sess.tmp_cookies or {}), request_delay=0) as client:
             status_data = client.check_qr_status(sess.qr_id, sess.code)
             code_status = status_data.get("codeStatus", -1)
             if code_status == QR_CONFIRMED:
+                _apply_session_cookies(client, status_data)
+                confirmed_uid = _resolved_user_id(status_data)
                 try:
-                    saved = _complete_confirmed_session(client, sess.a1, sess.webid, status_data)
-                except Exception:
+                    comp = _complete_confirmed_session(client, sess.qr_id, sess.code, confirmed_uid)
+                    saved = _build_saved_cookies(sess.a1, sess.webid, comp)
+                except Exception as e:
+                    log.warning("xhs complete_confirmed_session fallback: %s", e)
                     saved = _build_saved_cookies(sess.a1, sess.webid, status_data)
+                # 补齐 client.cookies 中服务端下发的会话字段
+                for k in ("web_session", "web_session_sec", "id_token", "a1", "webId"):
+                    if client.cookies.get(k) and not saved.get(k):
+                        saved[k] = str(client.cookies[k])
                 return ("ok", saved) if saved.get("web_session") else ("failed", None)
             if code_status in (0, 1):
                 return "pending", None
