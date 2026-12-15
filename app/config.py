@@ -42,7 +42,7 @@ FEISHU_APP_SECRET = os.getenv("FEISHU_APP_SECRET", "")
 # —— 抖音官方 CLI（可选，用于抓取公开视频逐字稿 & 同步收藏夹） ——
 DOUYIN_CLI_BIN = os.getenv("DOUYIN_CLI_BIN", "douyin-open-cli")
 DOUYIN_CLI_TIMEOUT = int(os.getenv("DOUYIN_CLI_TIMEOUT", 20))
-DOUYIN_SYNC_SECONDS = int(os.getenv("DOUYIN_SYNC_SECONDS", 300))
+DOUYIN_SYNC_SECONDS = int(os.getenv("DOUYIN_SYNC_SECONDS", 60))
 
 # —— LLM 压缩（可选，OpenAI 兼容接口，默认 DeepSeek） ——
 LLM_API_KEY = os.getenv("LLM_API_KEY", "")

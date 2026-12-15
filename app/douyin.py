@@ -243,6 +243,17 @@ def _parse_favorite(raw: dict) -> FavoriteItem | None:
     return FavoriteItem(video_id=vid, title=title[:40], url=url, collect_time_us=ts)
 
 
+def _extract_item_ids(data) -> list[str]:
+    """提取 ItemIds（包含被抖音从 Items 详情里筛掉的作品 ID）。"""
+    if isinstance(data, dict):
+        ids = data.get("ItemIds")
+        if isinstance(ids, list):
+            return [str(x).strip() for x in ids if x]
+        if isinstance(data.get("data"), dict):
+            return _extract_item_ids(data["data"])
+    return []
+
+
 def fetch_favorites(min_time_us: int = 0, count: int = 10) -> FavoritesResult:
     """调用 douyin-open-cli user favorites 增量拉取抖音收藏作品。"""
     if not is_available():
@@ -258,8 +269,20 @@ def fetch_favorites(min_time_us: int = 0, count: int = 10) -> FavoritesResult:
             return FavoritesResult(items=[], auth_required=True, error=code)
         return FavoritesResult(items=[], error=f"{code}: {err.get('message', '')}".strip(": "))
 
-    raw_list = _extract_favorite_list(res.get("data"))
+    raw_data = res.get("data")
+    raw_list = _extract_favorite_list(raw_data)
     if raw_list:
         log.info("[douyin] favorites sample keys: %s", list(raw_list[0].keys()))
     items = [it for r in raw_list if (it := _parse_favorite(r)) is not None]
+    seen_ids = {it.video_id for it in items if it.video_id}
+    # 兜底：被抖音从 Items 详情里筛掉的作品，仍用 ItemIds 里的 ID 收进来
+    for vid in _extract_item_ids(raw_data):
+        if vid not in seen_ids:
+            items.append(
+                FavoriteItem(
+                    video_id=vid,
+                    title=f"版权限制视频{vid[-4:]}",
+                    url=f"https://www.douyin.com/video/{vid}",
+                )
+            )
     return FavoritesResult(items=items)

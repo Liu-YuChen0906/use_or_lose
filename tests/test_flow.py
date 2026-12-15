@@ -167,6 +167,7 @@ class LifecycleTest(unittest.TestCase):
 
         raw = {
             "data": {
+                "ItemIds": [7321456789012345678, 7321456789012349999],
                 "Items": [
                     {
                         "ItemInfo": {
@@ -175,17 +176,18 @@ class LifecycleTest(unittest.TestCase):
                                 "ItemTitle": "大厂产品经理面试高频题",
                             },
                             "ShareInfo": {
-                                "Url": "https://www.douyin.com/video/7321456789012345678",
+                                "Url": "https://www.douyin.com/video/7321456789012345678?region=CN",
                             },
                         }
                     }
-                ]
+                ],
             }
         }
         items = [douyin._parse_favorite(x) for x in douyin._extract_favorite_list(raw)]
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0].url, "https://www.douyin.com/video/7321456789012345678")
         self.assertEqual(items[0].title, "大厂产品经理面试高频题")
+        self.assertEqual(douyin._extract_item_ids(raw), ["7321456789012345678", "7321456789012349999"])
 
         saved, dup = self.s.save_direct(self.ch, self.chat, items[0].url, "抖音", items[0].title)
         self.assertFalse(dup)
