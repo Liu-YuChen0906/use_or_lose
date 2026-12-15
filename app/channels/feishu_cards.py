@@ -35,25 +35,6 @@ def _wrap(elements: list[dict], header: dict | None = None) -> dict:
     return card
 
 
-def _nav_bar(active: str) -> list[dict]:
-    tabs = [
-        ("list", "📚 收藏"),
-        ("categories", "🗂 分类"),
-        ("archived", "✅ 归档"),
-        ("stats", "📊 战绩"),
-    ]
-    return [
-        {"tag": "hr"},
-        {
-            "tag": "action",
-            "actions": [
-                _btn(label, "primary" if key == active else "default", value={"action": "nav", "view": key})
-                for key, label in tabs
-            ],
-        },
-    ]
-
-
 def _escape_md(text: str) -> str:
     return (text or "").replace("[", "【").replace("]", "】")
 
@@ -121,10 +102,12 @@ def list_card(items: list[Item], page: int = 0, category: str = "") -> dict:
             elements.append(
                 {
                     "tag": "action",
-                    "actions": [_btn("← 查看全部收藏", "default", value={"action": "nav", "view": "list"})],
+                    "actions": [
+                        _btn("← 全部收藏", "default", value={"action": "nav", "view": "list"}),
+                        _btn("🗂 切换分类", "default", value={"action": "nav", "view": "categories"}),
+                    ],
                 }
             )
-        elements.extend(_nav_bar("list"))
         return _wrap(elements, _header(title, "indigo"))
 
     page_size = config.PAGE_SIZE
@@ -164,23 +147,26 @@ def list_card(items: list[Item], page: int = 0, category: str = "") -> dict:
             }
         )
 
-    if total_pages > 1 or category:
-        pager: list[dict] = []
-        if page > 0:
-            pager.append(
-                _btn("⬅️ 上一页", "default", value={"action": "list_page", "page": page - 1, "cat": category})
-            )
-        if page < total_pages - 1:
-            pager.append(
-                _btn("➡️ 下一页", "default", value={"action": "list_page", "page": page + 1, "cat": category})
-            )
-        if category:
-            pager.append(_btn("← 全部收藏", "default", value={"action": "nav", "view": "list"}))
-        elements.append(_note(f"第 {page + 1} / {total_pages} 页"))
-        if pager:
-            elements.append({"tag": "action", "actions": pager})
+    footer_actions: list[dict] = []
+    if page > 0:
+        footer_actions.append(
+            _btn("⬅️ 上一页", "default", value={"action": "list_page", "page": page - 1, "cat": category})
+        )
+    if page < total_pages - 1:
+        footer_actions.append(
+            _btn("➡️ 下一页", "default", value={"action": "list_page", "page": page + 1, "cat": category})
+        )
+    if category:
+        footer_actions.append(_btn("← 全部收藏", "default", value={"action": "nav", "view": "list"}))
+        footer_actions.append(_btn("🗂 切换分类", "default", value={"action": "nav", "view": "categories"}))
+    else:
+        footer_actions.append(_btn("🗂 按分类看", "default", value={"action": "nav", "view": "categories"}))
 
-    elements.extend(_nav_bar("list"))
+    elements.append({"tag": "hr"})
+    if total_pages > 1:
+        elements.append(_note(f"第 {page + 1} / {total_pages} 页"))
+    elements.append({"tag": "action", "actions": footer_actions})
+
     return _wrap(elements, _header(title, "indigo"))
 
 
@@ -247,7 +233,10 @@ def categories_card(cat_counts: list[tuple[str, int]]) -> dict:
     elements: list[dict] = [
         _md("点一个分类，查看里面还在倒计时的收藏："),
         {"tag": "action", "actions": buttons},
-        *_nav_bar("categories"),
+        {
+            "tag": "action",
+            "actions": [_btn("← 返回全部收藏", "default", value={"action": "nav", "view": "list"})],
+        },
     ]
     return _wrap(elements, _header("🗂 分类", "wathet"))
 
@@ -259,7 +248,6 @@ def archived_card(items: list[Item], page: int = 0) -> dict:
     elements: list[dict] = []
     if not items:
         elements.append(_md("还没有归档的收藏。真正看完一条，它就会出现在这里。"))
-        elements.extend(_nav_bar("archived"))
         return _wrap(elements, _header(title, "green"))
 
     page_size = config.PAGE_SIZE
@@ -285,7 +273,6 @@ def archived_card(items: list[Item], page: int = 0) -> dict:
         elements.append(_note(f"第 {page + 1} / {total_pages} 页"))
         elements.append({"tag": "action", "actions": pager})
 
-    elements.extend(_nav_bar("archived"))
     return _wrap(elements, _header(title, "green"))
 
 
@@ -313,5 +300,5 @@ def stats_card(s: dict) -> dict:
             f"近 7 天：收下 {s.get('week_saved', 0)} 条，看完 {s.get('week_archived', 0)} 条\n\n"
             f"_{comment}_"
         )
-    elements = [_md(body), *_nav_bar("stats")]
+    elements = [_md(body)]
     return _wrap(elements, _header("📊 收藏战绩", "purple"))
