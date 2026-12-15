@@ -31,8 +31,12 @@ def parse_cookie_str(raw: str) -> dict[str, str]:
     return out
 
 
+def _is_guest_info(info: dict | None) -> bool:
+    return not isinstance(info, dict) or bool(info.get("guest"))
+
+
 def check_login(cookies: dict | None) -> str | None:
-    """检查登录态，有效返回 user_id，无效返回 None。"""
+    """检查登录态，有效（且非游客态）返回 user_id，无效返回 None。"""
     if not (cookies and cookies.get("web_session") and is_available()):
         return None
     try:
@@ -41,6 +45,8 @@ def check_login(cookies: dict | None) -> str | None:
 
         with XhsClient(dict(cookies), request_delay=0) as client:
             info = client.get_self_info()
+            if _is_guest_info(info):
+                return None
             uid = resolve_current_user_id(info)
             return uid or None
     except Exception as e:
@@ -124,7 +130,10 @@ def auth_poll(sess: XhsLoginSession) -> tuple[str, dict | None]:
                 for k in ("web_session", "web_session_sec", "id_token", "a1", "webId"):
                     if client.cookies.get(k) and not saved.get(k):
                         saved[k] = str(client.cookies[k])
-                return ("ok", saved) if saved.get("web_session") else ("failed", None)
+                # 必须验证不是小红书反爬降级的游客态（guest: True）
+                if saved.get("web_session") and check_login(saved):
+                    return "ok", saved
+                return "failed", None
             if code_status in (0, 1):
                 return "pending", None
             return "failed", None
@@ -174,6 +183,8 @@ def fetch_favorites(cookies: dict | None, limit: int = 15) -> XhsFavResult:
 
         with XhsClient(dict(cookies), request_delay=0.5) as client:
             info = client.get_self_info()
+            if _is_guest_info(info):
+                return XhsFavResult(notes=[], auth_required=True, error="GUEST_SESSION")
             uid = resolve_current_user_id(info)
             if not uid:
                 return XhsFavResult(notes=[], auth_required=True, error="AUTH_EXPIRED")
