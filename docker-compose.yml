@@ -1,0 +1,23 @@
+services:
+  feishu:
+    build: .
+    container_name: use-or-lose
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+    command: ["python", "main.py", "feishu"]
+    mem_limit: 256m
+
+  # 如需运行 Telegram 版，取消下方注释：
+  # telegram:
+  #   build: .
+  #   container_name: use-or-lose-tg
+  #   restart: unless-stopped
+  #   env_file:
+  #     - .env
+  #   volumes:
+  #     - ./data:/app/data
+  #   command: ["python", "main.py", "telegram"]
+  #   mem_limit: 256m

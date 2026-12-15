@@ -1,93 +1,180 @@
-# 会过期的收藏夹 · v0.1
+<div align="center">
 
-> 一个会追着你问"这条你到底还看不看"的收藏 agent：收藏 7 天就会过期，拖得越久越难再拖，直到你真正看完。
+# ⏳ use-or-lose
+
+**一个会过期的收藏夹机器人。收藏 7 天后追问你：看完、扔掉，还是再拖一次。**
+
+*收藏夹本质上是焦虑的安慰剂——“存下来了，等于我学过了”。*  
+*所以，它应该会过期。*
+
+![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)
+![Feishu](https://img.shields.io/badge/Feishu-Bot-3370FF?style=flat-square)
+![Telegram](https://img.shields.io/badge/Telegram-Bot-26A5E4?style=flat-square&logo=telegram&logoColor=white)
+![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
+
+</div>
+
+---
+
+## 为什么做这个？
+
+你在抖音、小红书、B 站里收藏了几百条攻略和干货。每次点收藏时想的都是“过段时间认真看”，但“过段时间”从来没来过。
+
+**use-or-lose** 不帮你做 AI 总结，也不帮你建庞大的知识库。它只做一件反常识的事：
+
+> **给每条收藏加上保质期。不惩罚你，只是让拖延越来越不划算。**
+
+- **会过期**：存进来 7 天后，机器人主动来找你做决定；24 小时不理，自动销毁。
+- **没有回收站**：扔掉和过期的东西直接消失。真正重要的内容，你会再遇到的。
+- **住在聊天工具里**：不用装新 App，不用打开网页。随手转发链接，7 天后像朋友一样来追问你。
+
+---
 
 ## 核心循环
 
+```mermaid
+flowchart LR
+    A["发一条链接"] --> B["收下 + 一键打标签<br/>倒计时 7 天"]
+    B --> C["到期追问卡片"]
+    C -->|"✅ 看完了"| D["归档留存"]
+    C -->|"🗑 不要了"| E["直接销毁"]
+    C -->|"24h 不理"| F["💨 自动过期"]
+    C -->|"📌 留下（延迟解锁）"| B
 ```
-分享链接给机器人 ──> 收下，倒计时 7 天
-                         │
-                      到期追问 ──✅ 看完了 ──> 归档
-                         │     ──🗑 不要了 ──> 扔掉
-                         │     ──（24h 不理）──> 💨 过期销毁
-                         │
-                      📌 留下（按钮延迟出现）──> 再倒计时 7 天
-```
 
-留下越来越难：
+### 「留下」越来越难
 
-| 第几次追问 | 「留下」按钮 | 额外门槛 |
-|---|---|---|
-| 1 | 5 秒后出现 | — |
-| 2 | 30 秒后出现 | 文案升级 |
-| 3 | 30 秒后出现 | 必须写一句理由 |
-| 4+ | 30 秒后出现 | 引用你上次的理由来"质问"你 |
+| 第几次追问 | 「留下」按钮 | 额外门槛 | 机器人的语气 |
+| :---: | :---: | --- | --- |
+| **第 1 次** | 5 秒后解锁 | 无 | “到期了，点开看一眼，再决定它的命运。” |
+| **第 2 次** | 30 秒后解锁 | 等待更久 | “又是它，你已经放过它一次了。” |
+| **第 3 次** | 30 秒后解锁 | **必须写一句理由** | “第三次了。用一句话告诉我，为什么还需要它？” |
+| **第 4 次+** | 30 秒后解锁 | **引用你上次的理由** | “上次你说「…」。要么现在看完，要么放过自己。” |
 
-节奏全部在 `.env` 里可调，文案全部在 [app/messages.py](app/messages.py)。
+---
 
-## 跑起来
+## 产品特性
+
+- **零公网门槛**：飞书走 WebSocket 长连接、Telegram 走长轮询。**不需要公网 IP、不需要域名、不需要配 HTTPS**，NAS、树莓派、旧电脑或任意 VPS 都能直接跑。
+- **收下即分类**：转发抖音 / 小红书 / B 站 / 公众号链接，自动清洗口令文案、提取标题，并弹出预设分类按钮（面经 / 简历 / 技巧 / 行业 / 其他），一点归类。
+- **装在飞书里的极简小软件**：
+  - 底部 3 个直达菜单：**📚 我的收藏** / **✅ 已归档** / **📊 战绩**
+  - 支持按分类筛选、分页、在列表里直接标记看完或扔掉
+  - 所有操作在原卡片内就地刷新，不刷屏
+- **品味完全可定制**：产品节奏全部集中在 `.env`，所有文案集中在 [`app/messages.py`](app/messages.py)，改人设不用碰业务逻辑。
+
+---
+
+## 快速部署（3 分钟）
+
+### 方式一：Docker Compose（推荐）
 
 ```bash
-cp .env.example .env   # 已经帮你复制好了，填凭证即可
-uv run python main.py telegram   # 跑 Telegram 版
-uv run python main.py feishu     # 跑飞书版（另开一个终端）
-uv run python -m unittest -v     # 跑测试
+git clone https://github.com/Liu-YuChen0906/use_or_lose.git
+cd use_or_lose
+cp .env.example .env
+# 编辑 .env，填入飞书或 Telegram 凭证
+docker compose up -d
 ```
 
-两个版本可以同时跑，共用 `data/saves.db`。
+SQLite 数据保存在 `./data/saves.db`，升级代码不丢数据。
 
-**自测建议**：把 `.env` 里 `EXPIRE_SECONDS=60`、`GRACE_SECONDS=120`、`TICK_SECONDS=5`，一分钟就能走完一轮。
+### 方式二：源码运行（适合二开）
 
-## 申请 Telegram 机器人（3 分钟）
+需要 Python 3.11+ 和 [uv](https://docs.astral.sh/uv/)：
 
-1. Telegram 里找 **@BotFather**，发 `/newbot`，按提示起名
-2. 拿到 token，填进 `.env` 的 `TELEGRAM_BOT_TOKEN`
-3. 国内网络：把代理地址填进 `TELEGRAM_PROXY`（如 Clash 的 `http://127.0.0.1:7890`）
-4. 可选：给 BotFather 发 `/setcommands`，填入：
+```bash
+git clone https://github.com/Liu-YuChen0906/use_or_lose.git
+cd use_or_lose
+cp .env.example .env
+uv sync
+uv run python main.py feishu     # 运行飞书版
+# uv run python main.py telegram # 或运行 Telegram 版
+```
+
+> **自测小技巧**：第一次部署可以把 `.env` 里的 `EXPIRE_SECONDS=60`、`GRACE_SECONDS=120`、`TICK_SECONDS=5`，一分钟就能完整体验一轮。
+
+---
+
+## 申请机器人凭证
+
+<details>
+<summary><b>飞书机器人配置指南（推荐，10 分钟）</b></summary>
+
+1. 打开 [飞书开放平台](https://open.feishu.cn/app) → **创建企业自建应用**
+2. **添加应用能力** → 添加 **机器人**
+3. **权限管理** → 开通以下 3 项应用身份权限：
+   - `im:message`（获取与发送单聊、群组消息）
+   - `im:message.p2p_msg:readonly`（读取用户发给机器人的单聊消息）
+   - `im:message:send_as_bot`（以应用的身份发消息）
+4. **凭证与基础信息** → 复制 `App ID` 和 `App Secret` 填入 `.env`
+5. **先启动程序**（`docker compose up -d` 或 `uv run python main.py feishu`），确保长连接在线
+6. **事件与回调**：
+   - 事件配置 → 选 **使用长连接接收事件** → 添加事件：
+     - `接收消息` (`im.message.receive_v1`)
+     - `机器人自定义菜单事件` (`application.bot.menu_v6`)
+   - 回调配置 → 选 **使用长连接接收回调** → 添加回调：
+     - `卡片回传交互` (`card.action.trigger`)
+7. **应用能力 → 机器人 → 机器人自定义菜单** → 开启并配置 3 个一级菜单（响应方式均为「推送事件」）：
+   - `📚 我的收藏` → 菜单标识 `menu_list`
+   - `✅ 已归档` → 菜单标识 `menu_archived`
+   - `📊 战绩` → 菜单标识 `menu_stats`
+8. **版本管理与发布** → 创建版本 → 发布，在飞书里搜索你的应用名即可使用
+
+</details>
+
+<details>
+<summary><b>Telegram 机器人配置指南（3 分钟）</b></summary>
+
+1. 在 Telegram 找 **@BotFather**，发 `/newbot` 按提示创建机器人
+2. 将拿到的 token 填入 `.env` 的 `TELEGRAM_BOT_TOKEN`（国内网络需填 `TELEGRAM_PROXY`）
+3. 可选：给 BotFather 发 `/setcommands`：
    ```
    list - 还在倒计时的收藏
    stats - 我的收藏战绩
-   help - 怎么用
+   help - 使用说明
    ```
 
-## 申请飞书机器人（10 分钟）
+</details>
 
-1. 打开 [飞书开放平台](https://open.feishu.cn/app) → **创建企业自建应用**
-2. **添加应用能力** → 机器人
-3. **权限管理** → 开通：
-   - `im:message`（获取与发送单聊、群组消息）
-   - `im:message.p2p_msg:readonly`（读取用户发给机器人的单聊消息）
-   - `im:message:send_as_bot`（以应用身份发消息）
-4. **凭证与基础信息** → 复制 App ID / App Secret 到 `.env`
-5. **先在本地启动** `uv run python main.py feishu`（长连接要求程序在线才能保存配置）
-6. **事件与回调**：
-   - 事件配置 → 订阅方式选 **使用长连接接收事件** → 添加事件 `接收消息 im.message.receive_v1`
-   - 回调配置 → 订阅方式选 **使用长连接接收回调** → 添加 `卡片回传交互 card.action.trigger`
-7. **版本管理与发布** → 创建版本 → 发布
-8. 飞书里搜索你的应用名，打开对话即可
+---
 
-## 在 iPhone 上怎么收藏
+## 项目结构
 
-- 抖音 / 小红书：**分享 → 复制链接**，粘贴发给机器人
-- 或者 **分享 → 更多 → Telegram / 飞书** → 选机器人
-
-## 结构
-
-```
+```text
 app/
-  config.py        所有可调参数
-  linkparse.py     从分享文案里抠链接和标题
-  store.py         SQLite + 状态机 + 埋点
-  service.py       渠道无关的交互逻辑
-  messages.py      产品人格（所有文案）
-  channels/
-    telegram_bot.py
-    feishu_bot.py
-tests/test_flow.py 快进时间跑完整生命周期
+├── config.py              # 所有可调参数（节奏、分类、分页）
+├── linkparse.py           # 抖音 / 小红书 / B站 / 公众号分享文案解析
+├── store.py               # SQLite 存储、状态机、行为埋点
+├── service.py             # 渠道无关的核心交互逻辑
+├── messages.py            # 产品人格（所有对用户说的话）
+└── channels/
+    ├── feishu_bot.py      # 飞书长连接、连接池复用、异步事件处理
+    ├── feishu_cards.py    # 飞书交互卡片（收藏 / 分类 / 归档 / 战绩）
+    └── telegram_bot.py    # Telegram 长轮询适配器
+deploy/                    # systemd 常驻服务与一键更新脚本
+tests/                     # 时间快进生命周期单元测试
 ```
 
-## 下一步可能做的
+运行单元测试：
 
-- [ ] agent 读懂视频内容（字幕 / 正文）→ 第 4 次追问时直接给 3 分钟精华版
-- [ ] "看几秒"的真实校验（经由跳转链接记录打开时间）
-- [ ] 每周复盘："这周你收了 12 条，真正看完 2 条"
+```bash
+uv run python -m unittest -v
+```
+
+---
+
+## Roadmap
+
+- [x] 飞书 + Telegram 双渠道核心过期循环
+- [x] 飞书交互卡片与底部自定义菜单（收藏 / 分类 / 归档 / 战绩）
+- [x] Docker Compose 一键自托管
+- [ ] 接入 LLM Agent：自动读懂视频/文章内容，在第 3 次拖延时压缩成 3 分钟精华版
+- [ ] 每周复盘报告：“这周你收了 12 条，真正看完 2 条”
+- [ ] 支持在对话里自定义分类标签
+
+---
+
+## License
+
+[MIT](LICENSE)
