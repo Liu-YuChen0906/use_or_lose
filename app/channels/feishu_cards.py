@@ -64,7 +64,7 @@ def prompt_card(text: str, item: Item | None = None, unlocked: bool = False) -> 
 
 
 # —— 2. 收下时的快捷分类卡片 ——
-def saved_card(item: Item, categories: list[str]) -> dict:
+def saved_card(item: Item, categories: list[str], header_title: str = "📥 已收下") -> dict:
     title = _escape_md(item.title)
     cat_line = f"已归类：**{item.category}**" if item.category else "点个标签归类（不点也行）："
     elements: list[dict] = [
@@ -81,7 +81,7 @@ def saved_card(item: Item, categories: list[str]) -> dict:
             ],
         },
     ]
-    return _wrap(elements, _header("📥 已收下", "turquoise"))
+    return _wrap(elements, _header(header_title, "turquoise"))
 
 
 # —— 3. 我的收藏（支持按分类筛选 + 翻页） ——

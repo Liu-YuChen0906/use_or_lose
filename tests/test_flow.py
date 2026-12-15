@@ -158,6 +158,31 @@ class LifecycleTest(unittest.TestCase):
         self.assertIn("30 秒精华版", M.prompt(item))
         self.assertIn("核心结论：先写简历再投递。", M.prompt(item))
 
+    def test_douyin_favorites_parse_and_kv(self):
+        from app import douyin
+
+        raw = {
+            "list": [
+                {
+                    "item_id": "7321456789012345678",
+                    "title": "大厂产品经理面试高频题",
+                    "collect_time": 1734200000,
+                }
+            ]
+        }
+        items = [douyin._parse_favorite(x) for x in douyin._extract_favorite_list(raw)]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].url, "https://www.douyin.com/video/7321456789012345678")
+        self.assertEqual(items[0].collect_time_us, 1734200000 * 1_000_000)
+
+        saved, dup = self.s.save_direct(self.ch, self.chat, items[0].url, "抖音", items[0].title)
+        self.assertFalse(dup)
+        _, dup2 = self.s.save_direct(self.ch, self.chat, items[0].url, "抖音", items[0].title)
+        self.assertTrue(dup2)
+
+        self.s.kv_set("douyin_chat_id", self.chat)
+        self.assertEqual(self.s.kv_get("douyin_chat_id"), self.chat)
+
 
 if __name__ == "__main__":
     unittest.main()

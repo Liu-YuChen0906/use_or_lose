@@ -204,6 +204,64 @@ def _ensure_digest(item: Item) -> Item:
 _douyin_auth_lock = threading.Lock()
 
 
+def _bind_douyin_sync(chat_id: str):
+    """记住同步目标会话，并初始化增量水位线（只同步以后新收藏的，不炸历史）。"""
+    store.kv_set("douyin_chat_id", chat_id)
+    store.kv_set("douyin_auth_notified", "")
+    if not store.kv_get("douyin_last_sync_us"):
+        store.kv_set("douyin_last_sync_us", str(int(time.time() * 1_000_000)))
+
+
+def sync_douyin_favorites(manual: bool = False, chat_id: str | None = None):
+    if not douyin.is_available():
+        if manual and chat_id:
+            send_text(chat_id, "服务器还没装 douyin-open-cli，无法同步。")
+        return
+    target_chat = chat_id or store.kv_get("douyin_chat_id")
+    if not target_chat:
+        return
+    if manual and chat_id:
+        store.kv_set("douyin_chat_id", chat_id)
+
+    last_us = int(store.kv_get("douyin_last_sync_us") or 0)
+    # 手动 /sync 时如果还没水位线，只拉最新 3 条试水，不把历史全倒进来
+    count = 3 if (manual and last_us == 0) else 10
+    res = douyin.fetch_favorites(min_time_us=last_us, count=count)
+    if res.auth_required:
+        if manual:
+            send_text(target_chat, "抖音尚未授权或已过期，发 /douyin 扫码即可开启自动同步。")
+        elif not store.kv_get("douyin_auth_notified"):
+            store.kv_set("douyin_auth_notified", "1")
+            send_text(target_chat, "⚠️ 抖音授权已过期，自动同步已暂停。发 /douyin 重新扫码即可恢复。")
+        return
+    if res.error:
+        log.warning("[douyin] sync favorites failed: %s", res.error)
+        if manual:
+            send_text(target_chat, f"同步失败：{res.error}")
+        return
+
+    store.kv_set("douyin_auth_notified", "")
+    now_us = int(time.time() * 1_000_000)
+    max_ts = last_us
+    cats = store.list_categories(CH, target_chat)
+    added = 0
+    for fav in res.items:
+        if fav.collect_time_us > max_ts:
+            max_ts = fav.collect_time_us
+        item, dup = store.save_direct(CH, target_chat, fav.url, "抖音", fav.title)
+        if dup:
+            continue
+        added += 1
+        send_card(target_chat, C.saved_card(item, cats, header_title="📥 同步自抖音收藏夹"))
+        _pool.submit(_prefetch_transcript, item)
+
+    store.kv_set("douyin_last_sync_us", str(max(max_ts + 1, now_us)))
+    if manual and added == 0:
+        send_text(target_chat, "抖音收藏夹里暂时没有新增收藏。")
+    elif added > 0:
+        log.info("[douyin] synced %d new favorites", added)
+
+
 def _start_douyin_login(chat_id: str):
     if not douyin.is_available():
         send_text(chat_id, "服务器还没装 douyin-open-cli，无法拉取抖音文稿。")
@@ -217,11 +275,12 @@ def _start_douyin_login(chat_id: str):
             send_text(chat_id, f"发起抖音授权失败：{res.error}")
             return
         if res.already_logged_in:
-            send_text(chat_id, "✅ 抖音 CLI 当前已授权，无需重复扫码。")
+            _bind_douyin_sync(chat_id)
+            send_text(chat_id, "✅ 抖音 CLI 当前已授权，已开启收藏夹自动同步。发 /sync 可立刻拉一次。")
             return
         sent_img = bool(res.qr_image_path and send_image_file(chat_id, res.qr_image_path))
         if sent_img:
-            send_text(chat_id, "用抖音 App 扫上面二维码授权，扫完等几秒自动生效。")
+            send_text(chat_id, "用手机抖音扫上面二维码授权（建议在电脑飞书打开扫），扫完等几秒自动生效。")
         elif res.verification_url:
             send_text(chat_id, f"点下面链接完成抖音授权（扫完等几秒自动生效）：\n{res.verification_url}")
         else:
@@ -233,9 +292,10 @@ def _start_douyin_login(chat_id: str):
             time.sleep(delay)
             status, next_delay = douyin.auth_complete()
             if status == "ok":
+                _bind_douyin_sync(chat_id)
                 send_text(
                     chat_id,
-                    "✅ 抖音授权成功！之后收藏的抖音视频都会在后台缓存文稿，拖到第 3 次时帮你压成 30 秒精华版。",
+                    "✅ 抖音授权成功！\n以后你在抖音里点的每一条新收藏，都会自动同步到这里开始倒计时，拖到第 3 次时帮你压成 30 秒精华版。\n发 /sync 可以立刻手动同步一次。",
                 )
                 return
             if status == "failed":
@@ -263,9 +323,14 @@ def tick():
 def scheduler_loop():
     for item in store.asking_items(CH):
         schedule_unlock(item, delay=1)
+    last_sync_at = 0.0
     while True:
         try:
             tick()
+            now = time.time()
+            if now - last_sync_at >= config.DOUYIN_SYNC_SECONDS:
+                last_sync_at = now
+                sync_douyin_favorites(manual=False)
         except Exception:
             log.exception("tick failed")
         time.sleep(config.TICK_SECONDS)
@@ -294,6 +359,8 @@ def _handle_message_bg(msg, open_id: str | None):
         _pool.submit(_prefetch_transcript, r.saved_item)
     elif r.special == "douyin_auth":
         _pool.submit(_start_douyin_login, msg.chat_id)
+    elif r.special == "douyin_sync":
+        _pool.submit(sync_douyin_favorites, True, msg.chat_id)
     elif r.view:
         send_card(msg.chat_id, render_view(msg.chat_id, r.view))
     else:

@@ -156,3 +156,101 @@ def auth_complete() -> tuple[str, int]:
     if status == "pending" or str((res.get("error") or {}).get("code") or "") == "AUTH_PENDING":
         return "pending", max(2, int(data.get("retry_after_seconds") or 3))
     return "failed", 0
+
+
+@dataclass
+class FavoriteItem:
+    video_id: str
+    title: str
+    url: str
+    collect_time_us: int = 0
+
+
+@dataclass
+class FavoritesResult:
+    items: list[FavoriteItem]
+    auth_required: bool = False
+    error: str | None = None
+
+
+def _extract_favorite_list(data) -> list[dict]:
+    """兼容不同版本的列表字段名，从 data 里找到作品数组。"""
+    if isinstance(data, list):
+        return [x for x in data if isinstance(x, dict)]
+    if isinstance(data, dict):
+        for k in ("list", "items", "videos", "aweme_list", "collect_list", "data"):
+            v = data.get(k)
+            if isinstance(v, list):
+                return [x for x in v if isinstance(x, dict)]
+            if isinstance(v, dict):
+                found = _extract_favorite_list(v)
+                if found:
+                    return found
+    return []
+
+
+def _parse_favorite(raw: dict) -> FavoriteItem | None:
+    vid = str(
+        raw.get("item_id")
+        or raw.get("video_id")
+        or raw.get("aweme_id")
+        or raw.get("ItemId")
+        or raw.get("VideoId")
+        or raw.get("id")
+        or ""
+    ).strip()
+    url = str(
+        raw.get("share_url")
+        or raw.get("ShareUrl")
+        or raw.get("url")
+        or raw.get("video_url")
+        or (f"https://www.douyin.com/video/{vid}" if vid else "")
+    ).strip()
+    if not url:
+        return None
+    title = str(
+        raw.get("title")
+        or raw.get("Title")
+        or raw.get("desc")
+        or raw.get("Desc")
+        or raw.get("caption")
+        or ""
+    ).strip()
+    title = re.sub(r"\s+", " ", title)
+    if not title:
+        title = f"抖音视频 {vid[-6:]}" if vid else "一条抖音"
+    ts = int(
+        raw.get("collect_time")
+        or raw.get("CollectTime")
+        or raw.get("create_time")
+        or raw.get("CreateTime")
+        or 0
+    )
+    # 兼容秒 / 毫秒 / 微秒，统一折算为微秒
+    if 0 < ts < 10**11:
+        ts *= 1_000_000
+    elif 10**11 <= ts < 10**14:
+        ts *= 1_000
+    return FavoriteItem(video_id=vid, title=title[:40], url=url, collect_time_us=ts)
+
+
+def fetch_favorites(min_time_us: int = 0, count: int = 10) -> FavoritesResult:
+    """调用 douyin-open-cli user favorites 增量拉取抖音收藏作品。"""
+    if not is_available():
+        return FavoritesResult(items=[], error="CLI_NOT_FOUND")
+    args = ["user", "favorites", "--count", str(max(1, min(count, 30)))]
+    if min_time_us > 0:
+        args.extend(["--min-time", str(min_time_us)])
+    res = _run_cli(*args)
+    if not res.get("ok"):
+        err = res.get("error") or {}
+        code = str(err.get("code") or "")
+        if code in ("AUTH_REQUIRED", "TOKEN_MISSING", "CREDENTIALS_MISSING"):
+            return FavoritesResult(items=[], auth_required=True, error=code)
+        return FavoritesResult(items=[], error=f"{code}: {err.get('message', '')}".strip(": "))
+
+    raw_list = _extract_favorite_list(res.get("data"))
+    if raw_list:
+        log.info("[douyin] favorites sample keys: %s", list(raw_list[0].keys()))
+    items = [it for r in raw_list if (it := _parse_favorite(r)) is not None]
+    return FavoritesResult(items=items)

@@ -61,7 +61,7 @@ flowchart LR
   - 底部 3 个直达菜单：**📚 我的收藏** / **✅ 已归档** / **📊 战绩**
   - 支持按分类筛选、分页、在列表里直接标记看完或扔掉
   - 所有操作在原卡片内就地刷新，不刷屏
-- **拖延急救（可选 AI 压缩）**：接入字节官方 [`douyin-open-cli`](https://developer.open-douyin.com/) + 任意 OpenAI 兼容大模型（默认 DeepSeek）。收下抖音链接时后台静默缓存官方逐字稿，**只有拖到第 3 次追问时**才压成 30 秒精华版递给你；支持在飞书里发 `/douyin` 直接扫码续期。
+- **抖音收藏夹自动同步 + 拖延急救**：接入字节官方 [`douyin-open-cli`](https://developer.open-douyin.com/) + 任意 OpenAI 兼容大模型（默认 DeepSeek）。在飞书发 `/douyin` 扫码一次，以后在抖音里原生点 ⭐ 收藏就会自动增量同步进来倒计时、后台静默缓存官方逐字稿，**拖到第 3 次追问时**自动压成 30 秒精华版递给你。发 `/sync` 可随时手动同步一次。
 - **品味完全可定制**：产品节奏全部集中在 `.env`，所有文案集中在 [`app/messages.py`](app/messages.py)，改人设不用碰业务逻辑。
 
 ---
@@ -104,10 +104,11 @@ uv run python main.py feishu     # 运行飞书版
 
 1. 打开 [飞书开放平台](https://open.feishu.cn/app) → **创建企业自建应用**
 2. **添加应用能力** → 添加 **机器人**
-3. **权限管理** → 开通以下 3 项应用身份权限：
+3. **权限管理** → 开通以下 4 项应用身份权限：
    - `im:message`（获取与发送单聊、群组消息）
    - `im:message.p2p_msg:readonly`（读取用户发给机器人的单聊消息）
    - `im:message:send_as_bot`（以应用的身份发消息）
+   - `im:resource`（获取与上传图片或文件资源，用于发送抖音授权二维码）
 4. **凭证与基础信息** → 复制 `App ID` 和 `App Secret` 填入 `.env`
 5. **先启动程序**（`docker compose up -d` 或 `uv run python main.py feishu`），确保长连接在线
 6. **事件与回调**：
@@ -172,7 +173,8 @@ uv run python -m unittest -v
 - [x] 飞书 + Telegram 双渠道核心过期循环
 - [x] 飞书交互卡片与底部自定义菜单（收藏 / 分类 / 归档 / 战绩）
 - [x] Docker Compose 一键自托管
-- [x] 接入抖音官方 CLI + DeepSeek：第 3 次拖延时自动压成 30 秒精华版
+- [x] 接入抖音官方 CLI + DeepSeek：自动增量同步抖音原生收藏夹 + 第 3 次拖延压成 30 秒精华版
+- [ ] 接入 B 站 / 小红书 CLI 收藏夹同步
 - [ ] 每周复盘报告：“这周你收了 12 条，真正看完 2 条”
 - [ ] 支持在对话里自定义分类标签
 

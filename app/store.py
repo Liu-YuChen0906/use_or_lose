@@ -72,6 +72,12 @@ CREATE TABLE IF NOT EXISTS users (
     chat_id TEXT NOT NULL,
     PRIMARY KEY (channel, user_id)
 );
+
+-- 轻量状态键值表（同步水位线、绑定会话等）
+CREATE TABLE IF NOT EXISTS kv (
+    k TEXT PRIMARY KEY,
+    v TEXT
+);
 """
 
 
@@ -172,6 +178,36 @@ class Store:
         item = self.get(cur.lastrowid)
         self._log(item, "saved")
         return item, False
+
+    @_locked
+    def save_direct(
+        self, channel: str, chat_id: str, url: str, platform: str, title: str, raw_text: str = ""
+    ) -> tuple[Item, bool]:
+        """直接按已解析好的字段入库（用于抖音收藏夹同步）。返回 (item, is_duplicate)。"""
+        dup = self.db.execute(
+            "SELECT * FROM items WHERE channel=? AND chat_id=? AND url=? AND status IN ('active','asking')",
+            (channel, chat_id, url),
+        ).fetchone()
+        if dup:
+            return self._item(dup), True
+        now = time.time()
+        cur = self.db.execute(
+            "INSERT INTO items(channel, chat_id, url, platform, title, raw_text, created_at, due_at)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            (channel, chat_id, url, platform, title[:40] or f"一条{platform}", raw_text, now, now + config.EXPIRE_SECONDS),
+        )
+        item = self.get(cur.lastrowid)
+        self._log(item, "saved", {"source": "sync"})
+        return item, False
+
+    @_locked
+    def kv_get(self, key: str, default: str = "") -> str:
+        row = self.db.execute("SELECT v FROM kv WHERE k=?", (key,)).fetchone()
+        return row["v"] if row and row["v"] is not None else default
+
+    @_locked
+    def kv_set(self, key: str, value: str):
+        self.db.execute("INSERT OR REPLACE INTO kv(k, v) VALUES (?,?)", (key, value))
 
     # —— 调度器用 ——
     @_locked

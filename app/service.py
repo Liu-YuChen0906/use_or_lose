@@ -59,6 +59,8 @@ def handle_text(store: Store, channel: str, chat_id: str, text: str) -> TextRepl
         return TextReply(M.stats_text(store.stats(channel, chat_id)), view="stats")
     if cmd in ("/douyin", "抖音登录", "抖音授权"):
         return TextReply("", special="douyin_auth")
+    if cmd in ("/sync", "同步", "同步抖音"):
+        return TextReply("", special="douyin_sync")
 
     # 正在等"留下理由"？那这句话就是理由（除非它其实是一条新链接）
     item, dup = store.save(channel, chat_id, text)
