@@ -10,8 +10,10 @@ import logging
 import threading
 import time
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 
 import lark_oapi as lark
+import requests
 from lark_oapi.api.application.v6 import P2ApplicationBotMenuV6
 from lark_oapi.api.im.v1 import (
     CreateMessageRequest,
@@ -20,10 +22,13 @@ from lark_oapi.api.im.v1 import (
     PatchMessageRequest,
     PatchMessageRequestBody,
 )
+from lark_oapi.core.http import transport as lark_transport
+from lark_oapi.core.token import TokenManager
 from lark_oapi.event.callback.model.p2_card_action_trigger import (
     P2CardActionTrigger,
     P2CardActionTriggerResponse,
 )
+from requests.adapters import HTTPAdapter
 
 from .. import config
 from .. import messages as M
@@ -35,6 +40,18 @@ CH = "feishu"
 log = logging.getLogger(CH)
 store = Store()
 client: lark.Client | None = None
+_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="feishu-io")
+
+
+def _enable_http_keepalive():
+    """飞书官方 SDK 默认每次用 requests.request() 新建连接。
+    换成带连接池的 Session，省掉每次点击 200~400ms 的 TCP+TLS 握手。
+    """
+    session = requests.Session()
+    adapter = HTTPAdapter(pool_connections=10, pool_maxsize=20)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    lark_transport.requests = session
 
 MENU_VIEW_MAP = {
     "menu_list": "list",
@@ -46,6 +63,7 @@ MENU_VIEW_MAP = {
 
 # —— 发送 / 更新 ——
 def _send_raw(receive_id: str, receive_id_type: str, msg_type: str, content: dict):
+    t0 = time.perf_counter()
     req = (
         CreateMessageRequest.builder()
         .receive_id_type(receive_id_type)
@@ -59,9 +77,11 @@ def _send_raw(receive_id: str, receive_id_type: str, msg_type: str, content: dic
         .build()
     )
     resp = client.im.v1.message.create(req)
+    ms = (time.perf_counter() - t0) * 1000
     if not resp.success():
-        log.warning("send failed: %s %s", resp.code, resp.msg)
+        log.warning("send failed (%.0fms): %s %s", ms, resp.code, resp.msg)
         return None
+    log.info("[perf] send %s -> %.0fms", msg_type, ms)
     return resp.data
 
 
@@ -155,16 +175,7 @@ def scheduler_loop():
 _seen: "OrderedDict[str, None]" = OrderedDict()  # 飞书可能重复投递，按 message_id 去重
 
 
-def on_message(data: P2ImMessageReceiveV1) -> None:
-    msg = data.event.message
-    if msg.message_id in _seen:
-        return
-    _seen[msg.message_id] = None
-    if len(_seen) > 1000:
-        _seen.popitem(last=False)
-
-    sender = data.event.sender
-    open_id = sender.sender_id.open_id if sender and sender.sender_id else None
+def _handle_message_bg(msg, open_id: str | None):
     if open_id and msg.chat_type == "p2p":
         store.bind_user(CH, open_id, msg.chat_id)
 
@@ -186,6 +197,31 @@ def on_message(data: P2ImMessageReceiveV1) -> None:
         send_text(msg.chat_id, r.text)
 
 
+def on_message(data: P2ImMessageReceiveV1) -> None:
+    msg = data.event.message
+    if msg.message_id in _seen:
+        return
+    _seen[msg.message_id] = None
+    if len(_seen) > 1000:
+        _seen.popitem(last=False)
+
+    sender = data.event.sender
+    open_id = sender.sender_id.open_id if sender and sender.sender_id else None
+    # 异步执行 HTTP 回复，让 WebSocket 立刻回 ACK，不阻塞后续事件
+    _pool.submit(_handle_message_bg, msg, open_id)
+
+
+def _handle_menu_bg(open_id: str, view: str):
+    chat_id = store.chat_for_user(CH, open_id)
+    if chat_id:
+        send_card(chat_id, render_view(chat_id, view))
+        return
+    # 还没发过消息就直接点底部菜单：用 open_id 发，顺便记住 chat_id
+    res = _send_raw(open_id, "open_id", "interactive", render_view("", view))
+    if res and res.chat_id:
+        store.bind_user(CH, open_id, res.chat_id)
+
+
 def on_bot_menu(data: P2ApplicationBotMenuV6) -> None:
     key = data.event.event_key or ""
     view = MENU_VIEW_MAP.get(key)
@@ -196,14 +232,7 @@ def on_bot_menu(data: P2ApplicationBotMenuV6) -> None:
     open_id = op.operator_id.open_id if op and op.operator_id else None
     if not open_id:
         return
-    chat_id = store.chat_for_user(CH, open_id)
-    if chat_id:
-        send_card(chat_id, render_view(chat_id, view))
-        return
-    # 还没发过消息就直接点底部菜单：用 open_id 发，顺便记住 chat_id
-    res = _send_raw(open_id, "open_id", "interactive", render_view("", view))
-    if res and res.chat_id:
-        store.bind_user(CH, open_id, res.chat_id)
+    _pool.submit(_handle_menu_bg, open_id, view)
 
 
 def _card_resp(card: dict | None = None, toast: str | None = None, toast_type: str = "success"):
@@ -216,6 +245,14 @@ def _card_resp(card: dict | None = None, toast: str | None = None, toast_type: s
 
 
 def on_card_action(data: P2CardActionTrigger) -> P2CardActionTriggerResponse:
+    t0 = time.perf_counter()
+    res = _dispatch_card_action(data)
+    action = (data.event.action.value or {}).get("action", "")
+    log.info("[perf] card_action %s -> %.1fms", action, (time.perf_counter() - t0) * 1000)
+    return res
+
+
+def _dispatch_card_action(data: P2CardActionTrigger) -> P2CardActionTriggerResponse:
     v = data.event.action.value or {}
     chat_id = data.event.context.open_chat_id
     if data.event.operator and data.event.operator.open_id and chat_id:
@@ -288,6 +325,7 @@ def main():
     global client
     if not (config.FEISHU_APP_ID and config.FEISHU_APP_SECRET):
         raise SystemExit("缺少 FEISHU_APP_ID / FEISHU_APP_SECRET，请在 .env 里配置")
+    _enable_http_keepalive()
     client = (
         lark.Client.builder()
         .app_id(config.FEISHU_APP_ID)
@@ -295,6 +333,13 @@ def main():
         .log_level(lark.LogLevel.INFO)
         .build()
     )
+    # 启动时预热一次 token + TLS 连接，避免第一次点击变慢
+    try:
+        t0 = time.perf_counter()
+        TokenManager.get_self_tenant_token(client._config)
+        log.info("[perf] warmup token + TLS -> %.0fms", (time.perf_counter() - t0) * 1000)
+    except Exception as e:
+        log.warning("warmup failed: %s", e)
     handler = (
         lark.EventDispatcherHandler.builder("", "")
         .register_p2_im_message_receive_v1(on_message)
