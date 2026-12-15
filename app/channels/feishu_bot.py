@@ -16,6 +16,8 @@ import lark_oapi as lark
 import requests
 from lark_oapi.api.application.v6 import P2ApplicationBotMenuV6
 from lark_oapi.api.im.v1 import (
+    CreateImageRequest,
+    CreateImageRequestBody,
     CreateMessageRequest,
     CreateMessageRequestBody,
     P2ImMessageReceiveV1,
@@ -30,7 +32,7 @@ from lark_oapi.event.callback.model.p2_card_action_trigger import (
 )
 from requests.adapters import HTTPAdapter
 
-from .. import config
+from .. import config, douyin, llm
 from .. import messages as M
 from ..service import decide, handle_text
 from ..store import Item, Store
@@ -98,6 +100,24 @@ def send_card(chat_id: str, card: dict) -> str | None:
     return send(chat_id, "interactive", card)
 
 
+def send_image_file(chat_id: str, path: str) -> bool:
+    try:
+        with open(path, "rb") as f:
+            req = (
+                CreateImageRequest.builder()
+                .request_body(CreateImageRequestBody.builder().image_type("message").image(f).build())
+                .build()
+            )
+            resp = client.im.v1.image.create(req)
+        if not resp.success():
+            log.warning("upload image failed: %s %s", resp.code, resp.msg)
+            return False
+        return send(chat_id, "image", {"image_key": resp.data.image_key}) is not None
+    except Exception as e:
+        log.warning("send_image_file failed: %s", e)
+        return False
+
+
 def patch_card(message_id: str, card: dict) -> bool:
     req = (
         PatchMessageRequest.builder()
@@ -148,8 +168,88 @@ def schedule_unlock(item: Item, delay: float | None = None):
     t.start()
 
 
+def _prefetch_transcript(item: Item):
+    """收下抖音链接后，后台静默缓存官方逐字稿，不打扰用户。"""
+    if item.platform != "抖音" or not douyin.is_available():
+        return
+    res = douyin.fetch_transcript(item.url)
+    if res.text:
+        store.set_transcript(item.id, res.text)
+        log.info("[douyin] cached transcript for item %s (%d chars)", item.id, len(res.text))
+    elif res.auth_required:
+        log.info("[douyin] auth required while caching item %s", item.id)
+    elif res.error:
+        log.info("[douyin] transcript unavailable for item %s: %s", item.id, res.error)
+
+
+def _ensure_digest(item: Item) -> Item:
+    """第 3 次及以上追问时，如果有逐字稿且配了 LLM，自动压成 30 秒精华版。"""
+    if item.keep_count < config.REASON_REQUIRED_AFTER or item.summary or not llm.is_configured():
+        return item
+    transcript = item.transcript
+    if not transcript and item.platform == "抖音" and douyin.is_available():
+        res = douyin.fetch_transcript(item.url)
+        if res.text:
+            store.set_transcript(item.id, res.text)
+            transcript = res.text
+    if not transcript:
+        return item
+    digest = llm.compress_to_digest(item.title, transcript)
+    if digest:
+        store.set_summary(item.id, digest)
+        return store.get(item.id) or item
+    return item
+
+
+_douyin_auth_lock = threading.Lock()
+
+
+def _start_douyin_login(chat_id: str):
+    if not douyin.is_available():
+        send_text(chat_id, "服务器还没装 douyin-open-cli，无法拉取抖音文稿。")
+        return
+    if not _douyin_auth_lock.acquire(blocking=False):
+        send_text(chat_id, "已经有一轮抖音扫码在进行中，扫刚才那张码就行。")
+        return
+    try:
+        res = douyin.auth_begin()
+        if not res.ok:
+            send_text(chat_id, f"发起抖音授权失败：{res.error}")
+            return
+        if res.already_logged_in:
+            send_text(chat_id, "✅ 抖音 CLI 当前已授权，无需重复扫码。")
+            return
+        sent_img = bool(res.qr_image_path and send_image_file(chat_id, res.qr_image_path))
+        if sent_img:
+            send_text(chat_id, "用抖音 App 扫上面二维码授权，扫完等几秒自动生效。")
+        elif res.verification_url:
+            send_text(chat_id, f"点下面链接完成抖音授权（扫完等几秒自动生效）：\n{res.verification_url}")
+        else:
+            send_text(chat_id, "没拿到二维码，请检查飞书应用是否开通了 im:resource 图片上传权限。")
+            return
+
+        delay = res.retry_after
+        for _ in range(40):
+            time.sleep(delay)
+            status, next_delay = douyin.auth_complete()
+            if status == "ok":
+                send_text(
+                    chat_id,
+                    "✅ 抖音授权成功！之后收藏的抖音视频都会在后台缓存文稿，拖到第 3 次时帮你压成 30 秒精华版。",
+                )
+                return
+            if status == "failed":
+                send_text(chat_id, "抖音授权未完成或已取消，需要时再发 /douyin 即可。")
+                return
+            delay = next_delay or 3
+        send_text(chat_id, "二维码已超时，需要时再发 /douyin 重新获取。")
+    finally:
+        _douyin_auth_lock.release()
+
+
 def tick():
     for item in store.due_items(CH):
+        item = _ensure_digest(item)
         mid = send_card(item.chat_id, C.prompt_card(M.prompt(item), item, unlocked=False))
         if not mid:
             continue
@@ -191,6 +291,9 @@ def _handle_message_bg(msg, open_id: str | None):
     elif r.saved_item:
         cats = store.list_categories(CH, msg.chat_id)
         send_card(msg.chat_id, C.saved_card(r.saved_item, cats))
+        _pool.submit(_prefetch_transcript, r.saved_item)
+    elif r.special == "douyin_auth":
+        _pool.submit(_start_douyin_login, msg.chat_id)
     elif r.view:
         send_card(msg.chat_id, render_view(msg.chat_id, r.view))
     else:

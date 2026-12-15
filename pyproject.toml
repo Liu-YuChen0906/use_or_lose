@@ -1,6 +1,6 @@
 [project]
 name = "use-or-lose"
-version = "0.2.1"
+version = "0.3.0"
 description = "一个会过期的收藏夹机器人：收藏 7 天后追问你，拖得越久越难再拖，没有回收站。"
 requires-python = ">=3.11"
 dependencies = [

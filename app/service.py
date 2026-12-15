@@ -41,6 +41,7 @@ class TextReply:
     kept_item: Item | None = None   # 通过写理由续命的那条，渠道层可据此收起旧卡片按钮
     saved_item: Item | None = None  # 新收下的那条，渠道层可附带分类按钮
     view: str | None = None         # 触发卡片页面：list / categories / archived / stats
+    special: str | None = None      # 特殊动作：douyin_auth
 
 
 def handle_text(store: Store, channel: str, chat_id: str, text: str) -> TextReply:
@@ -56,6 +57,8 @@ def handle_text(store: Store, channel: str, chat_id: str, text: str) -> TextRepl
         return TextReply("", view="archived")
     if cmd in ("/stats", "stats", "战绩"):
         return TextReply(M.stats_text(store.stats(channel, chat_id)), view="stats")
+    if cmd in ("/douyin", "抖音登录", "抖音授权"):
+        return TextReply("", special="douyin_auth")
 
     # 正在等"留下理由"？那这句话就是理由（除非它其实是一条新链接）
     item, dup = store.save(channel, chat_id, text)

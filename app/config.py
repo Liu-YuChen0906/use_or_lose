@@ -38,3 +38,13 @@ TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_PROXY = os.getenv("TELEGRAM_PROXY", "")
 FEISHU_APP_ID = os.getenv("FEISHU_APP_ID", "")
 FEISHU_APP_SECRET = os.getenv("FEISHU_APP_SECRET", "")
+
+# —— 抖音官方 CLI（可选，用于抓取公开视频逐字稿） ——
+DOUYIN_CLI_BIN = os.getenv("DOUYIN_CLI_BIN", "douyin-open-cli")
+DOUYIN_CLI_TIMEOUT = int(os.getenv("DOUYIN_CLI_TIMEOUT", 20))
+
+# —— LLM 压缩（可选，OpenAI 兼容接口，默认 DeepSeek） ——
+LLM_API_KEY = os.getenv("LLM_API_KEY", "")
+LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.deepseek.com/v1").rstrip("/")
+LLM_MODEL = os.getenv("LLM_MODEL", "deepseek-chat")
+LLM_TIMEOUT = int(os.getenv("LLM_TIMEOUT", 30))

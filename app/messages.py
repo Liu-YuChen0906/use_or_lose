@@ -68,11 +68,24 @@ def prompt(item: Item) -> str:
             f"你已经放过它一次了。这次「留下」按钮 {item.unlock_seconds} 秒后才出现——先去看看吧。"
         )
     if n == 2:
+        if item.summary:
+            return (
+                f"第三次了：「{t}」\n\n"
+                f"拖这么久还没看，我帮你压成了 30 秒精华版，现在看完就归档吧：\n\n"
+                f"{item.summary}\n\n"
+                "如果还想留下，得用一句话告诉我：为什么还需要它？"
+            )
         return (
             f"第三次了：「{t}」\n\n"
             "这次想留下，得用一句话告诉我：你为什么还需要它？"
         )
     reason = f"\n上次你说：「{item.last_reason}」" if item.last_reason else ""
+    if item.summary:
+        return (
+            f"「{t}」已经被你续命 {n} 次了。{reason}\n\n"
+            f"30 秒精华版再递给你一次：\n\n{item.summary}\n\n"
+            "看完就归档，或者放过它吧。"
+        )
     return (
         f"「{t}」已经被你续命 {n} 次了。{reason}\n\n"
         "说真的，要么现在花几分钟看完，要么放过它，也放过你自己。"

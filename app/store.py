@@ -93,6 +93,8 @@ class Item:
     prompt_msg_id: str | None
     last_reason: str | None
     category: str | None = None
+    transcript: str | None = None
+    summary: str | None = None
 
     @property
     def needs_reason(self) -> bool:
@@ -124,10 +126,11 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA busy_timeout=5000")
         self.db.executescript(SCHEMA)
-        # 迁移：v0.1 的库没有 category 列
+        # 迁移：兼容旧库
         cols = {r["name"] for r in self.db.execute("PRAGMA table_info(items)")}
-        if "category" not in cols:
-            self.db.execute("ALTER TABLE items ADD COLUMN category TEXT")
+        for col in ("category", "transcript", "summary"):
+            if col not in cols:
+                self.db.execute(f"ALTER TABLE items ADD COLUMN {col} TEXT")
 
     # —— 内部工具 ——
     def _item(self, row) -> Item | None:
@@ -320,6 +323,16 @@ class Store:
                 result.append((k, v))
         result.append(("__none__", counts.get("__none__", 0)))
         return result
+
+    @_locked
+    def set_transcript(self, item_id: int, transcript: str):
+        self.db.execute("UPDATE items SET transcript=? WHERE id=?", (transcript, item_id))
+        self._log(self.get(item_id), "transcript_fetched", {"len": len(transcript)})
+
+    @_locked
+    def set_summary(self, item_id: int, summary: str):
+        self.db.execute("UPDATE items SET summary=? WHERE id=?", (summary, item_id))
+        self._log(self.get(item_id), "summarized", {"len": len(summary)})
 
     # —— 查询 ——
     @_locked

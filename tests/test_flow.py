@@ -137,6 +137,27 @@ class LifecycleTest(unittest.TestCase):
         self.s.bind_user(self.ch, "ou_123", self.chat)
         self.assertEqual(self.s.chat_for_user(self.ch, "ou_123"), self.chat)
 
+    def test_douyin_digest_in_third_prompt(self):
+        from app import douyin
+
+        self.assertEqual(
+            douyin.extract_video_id("https://www.douyin.com/video/7321456789012345678?from=share"),
+            "7321456789012345678",
+        )
+        self.assertEqual(
+            douyin._deep_find_text({"nested": [{"high_quality_text": "这是逐字稿内容"}]}),
+            "这是逐字稿内容",
+        )
+        r = handle_text(self.s, self.ch, self.chat, DOUYIN)
+        self.s.set_transcript(r.saved_item.id, "原始逐字稿")
+        self.s.set_summary(r.saved_item.id, "核心结论：先写简历再投递。")
+        # 模拟续命 2 次 → 第 3 次追问文案应带 30 秒精华版
+        self.s.keep(r.saved_item.id)
+        self.s.keep(r.saved_item.id)
+        item = self.s.get(r.saved_item.id)
+        self.assertIn("30 秒精华版", M.prompt(item))
+        self.assertIn("核心结论：先写简历再投递。", M.prompt(item))
+
 
 if __name__ == "__main__":
     unittest.main()
