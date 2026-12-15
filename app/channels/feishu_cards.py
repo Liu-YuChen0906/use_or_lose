@@ -84,7 +84,29 @@ def saved_card(item: Item, categories: list[str], header_title: str = "📥 已�
     return _wrap(elements, _header(header_title, "turquoise"))
 
 
-# —— 3. 我的收藏（默认只展示标题，点右侧「···」原地展开操作按钮） ——
+def _btn2(text: str, value: dict, type_: str = "default", size: str = "small") -> dict:
+    """飞书卡片 JSON 2.0 按钮（可直接放进 column_set 分栏里）。"""
+    return {
+        "tag": "button",
+        "text": {"tag": "plain_text", "content": text},
+        "type": type_,
+        "size": size,
+        "behaviors": [{"type": "callback", "value": value}],
+    }
+
+
+def _wrap2(elements: list[dict], header: dict | None = None) -> dict:
+    card: dict = {
+        "schema": "2.0",
+        "config": {"update_multi": True},
+        "body": {"elements": elements},
+    }
+    if header:
+        card["header"] = header
+    return card
+
+
+# —— 3. 我的收藏（JSON 2.0 左右分栏：左大块标题，右小按钮原地展开操作） ——
 def list_card(items: list[Item], page: int = 0, category: str = "", expanded_id: int = 0) -> dict:
     total = len(items)
     if not category:
@@ -97,18 +119,28 @@ def list_card(items: list[Item], page: int = 0, category: str = "", expanded_id:
     elements: list[dict] = []
     if not items:
         empty = "这里空空的。清爽。" if not category else "这个分类下还没有倒计时的收藏。"
-        elements.append(_md(empty))
+        elements.append({"tag": "markdown", "content": empty})
         if category:
             elements.append(
                 {
-                    "tag": "action",
-                    "actions": [
-                        _btn("← 全部收藏", "default", value={"action": "nav", "view": "list"}),
-                        _btn("🗂 切换分类", "default", value={"action": "nav", "view": "categories"}),
+                    "tag": "column_set",
+                    "flex_mode": "none",
+                    "horizontal_spacing": "small",
+                    "columns": [
+                        {
+                            "tag": "column",
+                            "width": "auto",
+                            "elements": [_btn2("← 全部收藏", {"action": "nav", "view": "list"})],
+                        },
+                        {
+                            "tag": "column",
+                            "width": "auto",
+                            "elements": [_btn2("🗂 切换分类", {"action": "nav", "view": "categories"})],
+                        },
                     ],
                 }
             )
-        return _wrap(elements, _header(title, "indigo"))
+        return _wrap2(elements, _header(title, "indigo"))
 
     page_size = config.PAGE_SIZE
     total_pages = max(1, math.ceil(total / page_size))
@@ -150,21 +182,15 @@ def list_card(items: list[Item], page: int = 0, category: str = "", expanded_id:
                         "width": "auto",
                         "vertical_align": "center",
                         "elements": [
-                            {
-                                "tag": "action",
-                                "actions": [
-                                    _btn(
-                                        "▴" if is_open else "▾",
-                                        "default",
-                                        value={
-                                            "action": "list_expand",
-                                            "item_id": 0 if is_open else it.id,
-                                            "page": page,
-                                            "cat": category,
-                                        },
-                                    )
-                                ],
-                            }
+                            _btn2(
+                                "▴" if is_open else "▾",
+                                {
+                                    "action": "list_expand",
+                                    "item_id": 0 if is_open else it.id,
+                                    "page": page,
+                                    "cat": category,
+                                },
+                            )
                         ],
                     },
                 ],
@@ -173,48 +199,104 @@ def list_card(items: list[Item], page: int = 0, category: str = "", expanded_id:
         if is_open:
             elements.append(
                 {
-                    "tag": "action",
-                    "actions": [
-                        _btn(
-                            "✅ 看完了",
-                            "primary",
-                            value={"action": "list_done", "item_id": it.id, "page": page, "cat": category},
-                        ),
-                        _btn(
-                            "🏷 换分类",
-                            "default",
-                            value={"action": "pick_cat", "item_id": it.id, "page": page, "cat": category},
-                        ),
-                        _btn(
-                            "🗑 不要了",
-                            "danger",
-                            value={"action": "list_drop", "item_id": it.id, "page": page, "cat": category},
-                        ),
+                    "tag": "column_set",
+                    "flex_mode": "none",
+                    "horizontal_spacing": "small",
+                    "columns": [
+                        {
+                            "tag": "column",
+                            "width": "auto",
+                            "elements": [
+                                _btn2(
+                                    "✅ 看完了",
+                                    {"action": "list_done", "item_id": it.id, "page": page, "cat": category},
+                                    type_="primary",
+                                )
+                            ],
+                        },
+                        {
+                            "tag": "column",
+                            "width": "auto",
+                            "elements": [
+                                _btn2(
+                                    "🏷 换分类",
+                                    {"action": "pick_cat", "item_id": it.id, "page": page, "cat": category},
+                                )
+                            ],
+                        },
+                        {
+                            "tag": "column",
+                            "width": "auto",
+                            "elements": [
+                                _btn2(
+                                    "🗑 不要了",
+                                    {"action": "list_drop", "item_id": it.id, "page": page, "cat": category},
+                                    type_="danger",
+                                )
+                            ],
+                        },
                     ],
                 }
             )
 
-    footer_actions: list[dict] = []
+    footer_cols: list[dict] = []
     if page > 0:
-        footer_actions.append(
-            _btn("⬅️ 上一页", "default", value={"action": "list_page", "page": page - 1, "cat": category})
+        footer_cols.append(
+            {
+                "tag": "column",
+                "width": "auto",
+                "elements": [
+                    _btn2("⬅️ 上一页", {"action": "list_page", "page": page - 1, "cat": category})
+                ],
+            }
         )
     if page < total_pages - 1:
-        footer_actions.append(
-            _btn("➡️ 下一页", "default", value={"action": "list_page", "page": page + 1, "cat": category})
+        footer_cols.append(
+            {
+                "tag": "column",
+                "width": "auto",
+                "elements": [
+                    _btn2("➡️ 下一页", {"action": "list_page", "page": page + 1, "cat": category})
+                ],
+            }
         )
     if category:
-        footer_actions.append(_btn("← 全部收藏", "default", value={"action": "nav", "view": "list"}))
-        footer_actions.append(_btn("🗂 切换分类", "default", value={"action": "nav", "view": "categories"}))
+        footer_cols.append(
+            {
+                "tag": "column",
+                "width": "auto",
+                "elements": [_btn2("← 全部收藏", {"action": "nav", "view": "list"})],
+            }
+        )
+        footer_cols.append(
+            {
+                "tag": "column",
+                "width": "auto",
+                "elements": [_btn2("🗂 切换分类", {"action": "nav", "view": "categories"})],
+            }
+        )
     else:
-        footer_actions.append(_btn("🗂 按分类看", "default", value={"action": "nav", "view": "categories"}))
+        footer_cols.append(
+            {
+                "tag": "column",
+                "width": "auto",
+                "elements": [_btn2("🗂 按分类看", {"action": "nav", "view": "categories"})],
+            }
+        )
 
     elements.append({"tag": "hr"})
     if total_pages > 1:
-        elements.append(_note(f"第 {page + 1} / {total_pages} 页"))
-    elements.append({"tag": "action", "actions": footer_actions})
+        elements.append({"tag": "markdown", "content": f"<font color='grey'>第 {page + 1} / {total_pages} 页</font>"})
+    elements.append(
+        {
+            "tag": "column_set",
+            "flex_mode": "none",
+            "horizontal_spacing": "small",
+            "columns": footer_cols,
+        }
+    )
 
-    return _wrap(elements, _header(title, "indigo"))
+    return _wrap2(elements, _header(title, "indigo"))
 
 
 # —— 4. 给单条收藏选分类 ——

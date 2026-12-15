@@ -128,7 +128,7 @@ class LifecycleTest(unittest.TestCase):
 
         # 确认所有卡片都能正常生成 JSON
         self.assertIn("elements", C.saved_card(r2.saved_item, cats))
-        self.assertIn("elements", C.list_card(self.s.list_open(self.ch, self.chat)))
+        self.assertIn("body", C.list_card(self.s.list_open(self.ch, self.chat)))
         self.assertIn("elements", C.categories_card(self.s.category_counts(self.ch, self.chat)))
         self.assertIn("elements", C.archived_card(self.s.list_archived(self.ch, self.chat)))
         self.assertIn("elements", C.stats_card(self.s.stats(self.ch, self.chat)))
