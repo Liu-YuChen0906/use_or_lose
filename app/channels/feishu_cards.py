@@ -75,13 +75,28 @@ def prompt_card(text: str, item: Item | None = None, unlocked: bool = False) -> 
         return _wrap([_md(text)])
     cat = f" · 🏷 {item.category}" if item.category else ""
     buttons = [
-        _btn("🔗 打开看看", url=item.url),
-        _btn("✅ 看完了", {"action": "done", "item_id": item.id}, type_="primary"),
-        _btn("🗑 不要了", {"action": "drop", "item_id": item.id}, type_="danger"),
+        _btn("🔗 打开看看", url=item.url, size="medium"),
+        _btn("✅ 看完了", {"action": "done", "item_id": item.id}, type_="primary", size="medium"),
+        _btn("🗑 不要了", {"action": "drop", "item_id": item.id}, type_="danger", size="medium"),
     ]
     if unlocked:
-        buttons.append(_btn("📌 留下", {"action": "keep", "item_id": item.id}))
-    elements = [_md(text), *_btn_rows(buttons, per_row=4)]
+        buttons.append(_btn("📌 留下", {"action": "keep", "item_id": item.id}, size="medium"))
+    # 2x2 等宽排版，手机端不会挤成省略号
+    rows = []
+    for i in range(0, len(buttons), 2):
+        chunk = buttons[i : i + 2]
+        rows.append(
+            {
+                "tag": "column_set",
+                "flex_mode": "none",
+                "horizontal_spacing": "small",
+                "columns": [
+                    {"tag": "column", "width": "weighted", "weight": 1, "elements": [b]}
+                    for b in chunk
+                ],
+            }
+        )
+    elements = [_md(text), *rows]
     return _wrap(elements, _header(f"⏳ 到期追问{cat}", "orange"))
 
 
