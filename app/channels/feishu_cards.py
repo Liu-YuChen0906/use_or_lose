@@ -125,24 +125,49 @@ def list_card(items: list[Item], page: int = 0, category: str = "", expanded_id:
         is_open = it.id == expanded_id
         elements.append(
             {
-                "tag": "div",
-                "text": {
-                    "tag": "lark_md",
-                    "content": (
-                        f"**[{it.platform}] [{_escape_md(it.title)}]({it.url})**\n"
-                        f"<font color='grey'>{tag}{cat_part}{renew_part}</font>"
-                    ),
-                },
-                "extra": _btn(
-                    "收起" if is_open else "···",
-                    "default",
-                    value={
-                        "action": "list_expand",
-                        "item_id": 0 if is_open else it.id,
-                        "page": page,
-                        "cat": category,
+                "tag": "column_set",
+                "flex_mode": "none",
+                "background_style": "default",
+                "horizontal_spacing": "small",
+                "columns": [
+                    {
+                        "tag": "column",
+                        "width": "weighted",
+                        "weight": 5,
+                        "vertical_align": "center",
+                        "elements": [
+                            {
+                                "tag": "markdown",
+                                "content": (
+                                    f"**[{it.platform}] [{_escape_md(it.title)}]({it.url})**\n"
+                                    f"<font color='grey'>{tag}{cat_part}{renew_part}</font>"
+                                ),
+                            }
+                        ],
                     },
-                ),
+                    {
+                        "tag": "column",
+                        "width": "auto",
+                        "vertical_align": "center",
+                        "elements": [
+                            {
+                                "tag": "action",
+                                "actions": [
+                                    _btn(
+                                        "▴" if is_open else "▾",
+                                        "default",
+                                        value={
+                                            "action": "list_expand",
+                                            "item_id": 0 if is_open else it.id,
+                                            "page": page,
+                                            "cat": category,
+                                        },
+                                    )
+                                ],
+                            }
+                        ],
+                    },
+                ],
             }
         )
         if is_open:
