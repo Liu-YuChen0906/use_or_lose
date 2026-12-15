@@ -84,8 +84,8 @@ def saved_card(item: Item, categories: list[str], header_title: str = "📥 已�
     return _wrap(elements, _header(header_title, "turquoise"))
 
 
-# —— 3. 我的收藏（支持按分类筛选 + 翻页） ——
-def list_card(items: list[Item], page: int = 0, category: str = "") -> dict:
+# —— 3. 我的收藏（默认只展示标题，点右侧「···」原地展开操作按钮） ——
+def list_card(items: list[Item], page: int = 0, category: str = "", expanded_id: int = 0) -> dict:
     total = len(items)
     if not category:
         title = f"📚 我的收藏（{total}）"
@@ -122,30 +122,52 @@ def list_card(items: list[Item], page: int = 0, category: str = "") -> dict:
         tag = "⚠️ 等你决定" if it.status == "asking" else f"⏳ {M.human_duration(it.due_at - now)}后到期"
         cat_part = f" · 🏷 {it.category}" if it.category else ""
         renew_part = f" · 续命{it.keep_count}次" if it.keep_count else ""
-        elements.append(_md(f"**[{it.platform}] [{_escape_md(it.title)}]({it.url})**"))
-        elements.append(_note(f"{tag}{cat_part}{renew_part}"))
+        is_open = it.id == expanded_id
         elements.append(
             {
-                "tag": "action",
-                "actions": [
-                    _btn(
-                        "✅ 看完了",
-                        "primary",
-                        value={"action": "list_done", "item_id": it.id, "page": page, "cat": category},
+                "tag": "div",
+                "text": {
+                    "tag": "lark_md",
+                    "content": (
+                        f"**[{it.platform}] [{_escape_md(it.title)}]({it.url})**\n"
+                        f"<font color='grey'>{tag}{cat_part}{renew_part}</font>"
                     ),
-                    _btn(
-                        "🏷 分类",
-                        "default",
-                        value={"action": "pick_cat", "item_id": it.id, "page": page, "cat": category},
-                    ),
-                    _btn(
-                        "🗑 不要了",
-                        "danger",
-                        value={"action": "list_drop", "item_id": it.id, "page": page, "cat": category},
-                    ),
-                ],
+                },
+                "extra": _btn(
+                    "收起" if is_open else "···",
+                    "default",
+                    value={
+                        "action": "list_expand",
+                        "item_id": 0 if is_open else it.id,
+                        "page": page,
+                        "cat": category,
+                    },
+                ),
             }
         )
+        if is_open:
+            elements.append(
+                {
+                    "tag": "action",
+                    "actions": [
+                        _btn(
+                            "✅ 看完了",
+                            "primary",
+                            value={"action": "list_done", "item_id": it.id, "page": page, "cat": category},
+                        ),
+                        _btn(
+                            "🏷 换分类",
+                            "default",
+                            value={"action": "pick_cat", "item_id": it.id, "page": page, "cat": category},
+                        ),
+                        _btn(
+                            "🗑 不要了",
+                            "danger",
+                            value={"action": "list_drop", "item_id": it.id, "page": page, "cat": category},
+                        ),
+                    ],
+                }
+            )
 
     footer_actions: list[dict] = []
     if page > 0:

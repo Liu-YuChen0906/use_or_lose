@@ -140,7 +140,9 @@ def close_prompt(item: Item, text: str):
 
 
 # —— 页面渲染 ——
-def render_view(chat_id: str, view: str, page: int = 0, category: str = "") -> dict:
+def render_view(
+    chat_id: str, view: str, page: int = 0, category: str = "", expanded_id: int = 0
+) -> dict:
     if view == "categories":
         return C.categories_card(store.category_counts(CH, chat_id))
     if view == "archived":
@@ -148,7 +150,12 @@ def render_view(chat_id: str, view: str, page: int = 0, category: str = "") -> d
     if view == "stats":
         return C.stats_card(store.stats(CH, chat_id))
     cat_arg = category if category else None
-    return C.list_card(store.list_open(CH, chat_id, category=cat_arg), page=page, category=category)
+    return C.list_card(
+        store.list_open(CH, chat_id, category=cat_arg),
+        page=page,
+        category=category,
+        expanded_id=expanded_id,
+    )
 
 
 # —— 调度 ——
@@ -432,11 +439,17 @@ def _dispatch_card_action(data: P2CardActionTrigger) -> P2CardActionTriggerRespo
 
     action = v.get("action", "")
 
-    # —— 导航 & 翻页 ——
+    # —— 导航 & 翻页 & 展开 ——
     if action == "nav":
         return _card_resp(card=render_view(chat_id, v.get("view", "list")))
     if action == "list_page":
         return _card_resp(card=render_view(chat_id, "list", int(v.get("page", 0)), v.get("cat", "")))
+    if action == "list_expand":
+        return _card_resp(
+            card=render_view(
+                chat_id, "list", int(v.get("page", 0)), v.get("cat", ""), expanded_id=int(v.get("item_id", 0))
+            )
+        )
     if action == "arch_page":
         return _card_resp(card=render_view(chat_id, "archived", int(v.get("page", 0))))
 

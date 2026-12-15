@@ -214,6 +214,9 @@ def _parse_favorite(raw: dict) -> FavoriteItem | None:
     ).strip()
     if not url:
         return None
+    # 抖音 ShareInfo.Url 每次带不同的追踪 query 参数，去掉 query 保持稳定去重
+    if "?" in url and ("douyin.com" in url.lower() or "iesdouyin.com" in url.lower()):
+        url = url.split("?", 1)[0]
     title = str(
         base.get("ItemTitle")
         or base.get("Caption")
