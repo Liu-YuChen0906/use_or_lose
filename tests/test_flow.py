@@ -1,0 +1,105 @@
+"""快进时间，跑一遍完整生命周期。运行：uv run python -m unittest -v"""
+import time
+import unittest
+
+from app import config
+from app import messages as M
+from app.linkparse import parse
+from app.service import decide, handle_text
+from app.store import Store
+
+DOUYIN = (
+    "7.43 复制打开抖音，看看【小王求职记的作品】大厂产品经理面试必问的 10 个问题 # 求职 # 产品经理 "
+    "https://v.douyin.com/iRNBho6u/ yGm:/ x@G.ip 01/08"
+)
+XHS = (
+    "后端转产品｜我的三个月面试复盘 发布了一篇小红书笔记，快来看吧！ 😆 6Ubc9V2EzQlCbJ1 😆 "
+    "http://xhslink.com/a/AbCdEfG，复制本条信息，打开【小红书】App查看精彩内容！"
+)
+
+
+class LinkParseTest(unittest.TestCase):
+    def test_douyin(self):
+        p = parse(DOUYIN)
+        self.assertEqual(p.platform, "抖音")
+        self.assertEqual(p.url, "https://v.douyin.com/iRNBho6u/")
+        self.assertTrue(p.title.startswith("大厂产品经理面试必问"), p.title)
+
+    def test_xhs(self):
+        p = parse(XHS)
+        self.assertEqual(p.platform, "小红书")
+        self.assertEqual(p.url, "http://xhslink.com/a/AbCdEfG")
+        self.assertEqual(p.title, "后端转产品｜我的三个月面试复盘")
+
+    def test_no_link(self):
+        self.assertIsNone(parse("今天天气不错"))
+
+
+class LifecycleTest(unittest.TestCase):
+    def setUp(self):
+        config.EXPIRE_SECONDS = 0  # 一收藏就到期
+        config.GRACE_SECONDS = 3600
+        self.s = Store(":memory:")
+        self.ch, self.chat = "test", "c1"
+
+    def _ask(self):
+        due = self.s.due_items(self.ch, now=time.time() + 1)
+        self.assertEqual(len(due), 1)
+        self.s.mark_asking(due[0].id, "msg-1")
+        return self.s.get(due[0].id)
+
+    def test_full_escalation(self):
+        r = handle_text(self.s, self.ch, self.chat, DOUYIN)
+        self.assertIn("收下了", r.text)
+        # 重复收藏
+        self.assertIn("已经存过", handle_text(self.s, self.ch, self.chat, DOUYIN).text)
+
+        # 第 1 次追问：5 秒解锁，直接留下
+        item = self._ask()
+        self.assertEqual(item.unlock_seconds, 5)
+        out = decide(self.s, item.id, self.chat, "keep")
+        self.assertTrue(out.final)
+        self.assertEqual(out.item.keep_count, 1)
+
+        # 第 2 次：30 秒解锁，文案升级
+        item = self._ask()
+        self.assertEqual(item.unlock_seconds, 30)
+        self.assertIn("放过它一次", M.prompt(item))
+        decide(self.s, item.id, self.chat, "keep")
+
+        # 第 3 次：必须写理由
+        item = self._ask()
+        out = decide(self.s, item.id, self.chat, "keep")
+        self.assertTrue(out.ask_reason)
+        r = handle_text(self.s, self.ch, self.chat, "下周面字节要用")
+        self.assertIsNotNone(r.kept_item)
+        self.assertEqual(r.kept_item.keep_count, 3)
+
+        # 第 4 次：引用上次理由，然后看完归档
+        item = self._ask()
+        self.assertIn("下周面字节要用", M.prompt(item))
+        out = decide(self.s, item.id, self.chat, "done")
+        self.assertIn("拖了 3 次", out.text)
+        # 已处理的按钮再点无效
+        self.assertIn("处理过", decide(self.s, item.id, self.chat, "drop").text)
+
+    def test_silence_means_expire(self):
+        handle_text(self.s, self.ch, self.chat, XHS)
+        item = self._ask()
+        self.assertEqual(self.s.overdue_asks(self.ch), [])
+        overdue = self.s.overdue_asks(self.ch, now=time.time() + 3601)
+        self.assertEqual([i.id for i in overdue], [item.id])
+        self.s.expire(item.id)
+        st = self.s.stats(self.ch, self.chat)
+        self.assertEqual(st["expired"], 1)
+        self.assertIn("看完率：0%", M.stats_text(st))
+
+    def test_other_chat_cannot_touch(self):
+        handle_text(self.s, self.ch, self.chat, XHS)
+        item = self._ask()
+        self.assertIn("处理过", decide(self.s, item.id, "intruder", "done").text)
+        self.assertEqual(self.s.get(item.id).status, "asking")
+
+
+if __name__ == "__main__":
+    unittest.main()

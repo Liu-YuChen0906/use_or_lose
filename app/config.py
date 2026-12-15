@@ -1,0 +1,34 @@
+"""所有可调参数集中在这里。产品节奏 = 配置，不写死在代码里。"""
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+ROOT = Path(__file__).resolve().parent.parent
+
+# —— 产品节奏 ——
+# 收藏多久后"到期"，被拎出来追问（默认 7 天）
+EXPIRE_SECONDS = int(os.getenv("EXPIRE_SECONDS", 7 * 24 * 3600))
+# 被追问后，多久不理就直接销毁（默认 24 小时）
+GRACE_SECONDS = int(os.getenv("GRACE_SECONDS", 24 * 3600))
+# 第 N 次追问时，「留下」按钮要等几秒才出现（逼你先看一眼）
+# 下标 = 已经续命的次数；超出长度的取最后一个
+KEEP_UNLOCK_SECONDS = [
+    int(x) for x in os.getenv("KEEP_UNLOCK_SECONDS", "5,30,30").split(",")
+]
+# 续命几次之后，必须写一句理由才能留下
+REASON_REQUIRED_AFTER = int(os.getenv("REASON_REQUIRED_AFTER", 2))
+# 调度器多久扫一次到期项
+TICK_SECONDS = int(os.getenv("TICK_SECONDS", 30))
+
+# —— 存储 ——
+DB_PATH = os.getenv("DB_PATH", str(ROOT / "data" / "saves.db"))
+
+# —— 渠道凭证 ——
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
+# 国内访问 Telegram 需要代理，例如 http://127.0.0.1:7890
+TELEGRAM_PROXY = os.getenv("TELEGRAM_PROXY", "")
+FEISHU_APP_ID = os.getenv("FEISHU_APP_ID", "")
+FEISHU_APP_SECRET = os.getenv("FEISHU_APP_SECRET", "")

@@ -1,0 +1,13 @@
+[project]
+name = "expiring-saves"
+version = "0.1.0"
+description = "一个会过期的收藏夹 agent：收藏 7 天后追问你，拖得越久越难再拖。"
+requires-python = ">=3.11"
+dependencies = [
+    "lark-oapi>=1.9.0",
+    "python-dotenv>=1.2.4",
+    "python-telegram-bot[job-queue]>=21",
+]
+
+[tool.uv]
+package = false
