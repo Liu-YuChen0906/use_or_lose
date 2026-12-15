@@ -209,6 +209,19 @@ class LifecycleTest(unittest.TestCase):
         self.assertIn("wts", signed)
         self.assertEqual(len(signed["w_rid"]), 32)
 
+    def test_xhs_helpers_and_accounts_card(self):
+        from app import xhs
+        from app.channels import feishu_cards as C
+
+        ck = xhs.parse_cookie_str("a1=abc; web_session=xyz123; foo=bar")
+        self.assertEqual(ck["a1"], "abc")
+        self.assertEqual(ck["web_session"], "xyz123")
+        note = xhs._parse_note({"note_id": "65a1b2c3", "display_title": "秋招复盘", "xsec_token": "tok"})
+        self.assertEqual(note.url, "https://www.xiaohongshu.com/explore/65a1b2c3")
+        self.assertEqual(note.title, "秋招复盘")
+        card = C.accounts_card(True, True, False)
+        self.assertEqual(card["schema"], "2.0")
+
 
 if __name__ == "__main__":
     unittest.main()

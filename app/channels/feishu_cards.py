@@ -362,3 +362,58 @@ def stats_card(s: dict) -> dict:
             f"<font color='grey'>{comment}</font>"
         )
     return _wrap([_md(body)], _header("📊 收藏战绩", "purple"))
+
+
+# —— 8. 平台账号授权状态 ——
+def accounts_card(dy_ok: bool, bili_ok: bool, xhs_ok: bool) -> dict:
+    rows = [
+        (
+            "🎵 抖音",
+            "已授权 · 每分钟自动同步" if dy_ok else "未授权",
+            "重新扫码" if dy_ok else "扫码登录",
+            "auth_douyin",
+        ),
+        (
+            "📺 B 站",
+            "已授权 · 每分钟自动同步 + AI 字幕" if bili_ok else "未授权",
+            "重新扫码" if bili_ok else "扫码登录",
+            "auth_bili",
+        ),
+        (
+            "📕 小红书",
+            "已授权 · 按需手动同步（零轮询）" if xhs_ok else "未授权",
+            "重新扫码" if xhs_ok else "扫码登录",
+            "auth_xhs",
+        ),
+    ]
+    elements: list[dict] = []
+    for idx, (name, status, btn_label, action) in enumerate(rows):
+        if idx > 0:
+            elements.append({"tag": "hr"})
+        elements.append(
+            {
+                "tag": "column_set",
+                "flex_mode": "none",
+                "horizontal_spacing": "small",
+                "columns": [
+                    {
+                        "tag": "column",
+                        "width": "weighted",
+                        "weight": 5,
+                        "vertical_align": "center",
+                        "elements": [_md(f"**{name}**\n<font color='grey'>{status}</font>")],
+                    },
+                    {
+                        "tag": "column",
+                        "width": "auto",
+                        "vertical_align": "center",
+                        "elements": [_btn(btn_label, {"action": action})],
+                    },
+                ],
+            }
+        )
+    elements.append({"tag": "hr"})
+    elements.append(
+        _md("<font color='grey'>小红书如遇扫码风控，也可直接发 /xhs_cookie 粘贴浏览器 Cookie。</font>")
+    )
+    return _wrap(elements, _header("⚙️ 平台账号授权", "wathet"))

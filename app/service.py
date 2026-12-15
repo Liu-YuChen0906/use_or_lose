@@ -61,6 +61,14 @@ def handle_text(store: Store, channel: str, chat_id: str, text: str) -> TextRepl
         return TextReply("", special="douyin_auth")
     if cmd in ("/bili", "/bilibili", "b站登录", "b站授权"):
         return TextReply("", special="bili_auth")
+    if cmd in ("/xhs", "小红书登录", "小红书授权"):
+        return TextReply("", special="xhs_auth")
+    if cmd == "/xhs_cookie":
+        return TextReply(text[len("/xhs_cookie") :].strip(), special="xhs_cookie")
+    if cmd in ("/sync_xhs", "同步小红书"):
+        return TextReply("", special="sync_xhs")
+    if cmd in ("/accounts", "账号", "授权状态"):
+        return TextReply("", special="accounts")
     if cmd in ("/sync", "同步", "同步抖音", "同步b站"):
         return TextReply("", special="sync_all")
 

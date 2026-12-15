@@ -32,7 +32,7 @@ from lark_oapi.event.callback.model.p2_card_action_trigger import (
 )
 from requests.adapters import HTTPAdapter
 
-from .. import bilibili, config, douyin, llm
+from .. import bilibili, config, douyin, llm, xhs
 from .. import messages as M
 from ..service import decide, handle_text
 from ..store import Item, Store
@@ -60,6 +60,11 @@ MENU_VIEW_MAP = {
     "menu_categories": "categories",
     "menu_archived": "archived",
     "menu_stats": "stats",
+}
+MENU_SPECIAL_MAP = {
+    "menu_sync_xhs": "sync_xhs",
+    "menu_sync_all": "sync_all",
+    "menu_accounts": "accounts",
 }
 
 
@@ -215,7 +220,7 @@ def _ensure_digest(item: Item) -> Item:
     """
     if item.keep_count < config.REASON_REQUIRED_AFTER or item.summary or not llm.is_configured():
         return item
-    if item.platform != "B站" and not config.ENABLE_DIGEST:
+    if item.platform not in ("B站", "小红书") and not config.ENABLE_DIGEST:
         return item
     transcript = item.transcript
     if not transcript and item.platform == "B站":
@@ -447,6 +452,154 @@ def _start_bili_login(chat_id: str):
         _bili_auth_lock.release()
 
 
+def _xhs_cookies() -> dict | None:
+    raw = store.kv_get("xhs_cookies")
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except Exception:
+        return None
+
+
+def _xhs_seen_ids() -> set[str]:
+    raw = store.kv_get("xhs_seen_ids")
+    if not raw:
+        return set()
+    try:
+        return set(json.loads(raw))
+    except Exception:
+        return set()
+
+
+def _save_xhs_seen_ids(ids: set[str]):
+    # 最多保留最近 500 个已见 ID
+    store.kv_set("xhs_seen_ids", json.dumps(list(ids)[-500:]))
+
+
+_xhs_auth_lock = threading.Lock()
+
+
+def _init_xhs_baseline(cookies: dict):
+    """首次授权小红书时记录已有收藏 ID 作为基线，不把旧收藏全倒进来炸飞书。"""
+    if store.kv_get("xhs_baseline_done"):
+        return
+    res = xhs.fetch_favorites(cookies, limit=20)
+    if not res.error and not res.auth_required:
+        seen = _xhs_seen_ids()
+        seen.update(n.note_id for n in res.notes)
+        _save_xhs_seen_ids(seen)
+        store.kv_set("xhs_baseline_done", "1")
+
+
+def sync_xhs_favorites(chat_id: str):
+    """按需手动同步小红书收藏（不做定时轮询，避免风控）。"""
+    cookies = _xhs_cookies()
+    if not cookies:
+        send_text(chat_id, "小红书尚未授权。可在「🧰 更多 → ⚙️ 账号授权」扫码，或发 /xhs_cookie 粘贴网页 Cookie。")
+        return
+    res = xhs.fetch_favorites(cookies, limit=15)
+    if res.auth_required:
+        send_text(chat_id, "小红书登录已过期，发 /xhs 重新扫码或发 /xhs_cookie 更新 Cookie。")
+        return
+    if res.error:
+        send_text(chat_id, f"小红书同步失败：{res.error}")
+        return
+
+    seen = _xhs_seen_ids()
+    cats = store.list_categories(CH, chat_id)
+    added = 0
+    for note in reversed(res.notes):
+        if note.note_id in seen:
+            continue
+        seen.add(note.note_id)
+        item, dup = store.save_direct(CH, chat_id, note.url, "小红书", note.title)
+        if dup:
+            continue
+        added += 1
+        send_card(chat_id, C.saved_card(item, cats, header_title="📥 同步自小红书收藏"))
+        # 后台顺手拉取图文正文（如开启摘要或后续需要）
+        if note.xsec_token:
+            _pool.submit(_prefetch_xhs_note, item, note.note_id, note.xsec_token, cookies)
+    _save_xhs_seen_ids(seen)
+    if added == 0:
+        send_text(chat_id, "小红书收藏夹里暂时没有新增收藏。")
+    else:
+        log.info("[xhs] synced %d new notes", added)
+
+
+def _prefetch_xhs_note(item: Item, note_id: str, xsec_token: str, cookies: dict):
+    text = xhs.fetch_note_text(note_id, xsec_token, cookies)
+    if text:
+        store.set_transcript(item.id, text)
+        log.info("[xhs] cached note text for item %s (%d chars)", item.id, len(text))
+
+
+def _start_xhs_login(chat_id: str):
+    if not xhs.is_available():
+        send_text(chat_id, "服务器还没装 xiaohongshu-cli。")
+        return
+    if not _xhs_auth_lock.acquire(blocking=False):
+        send_text(chat_id, "已经有一轮小红书扫码在进行中，扫刚才那张码就行。")
+        return
+    try:
+        if xhs.check_login(_xhs_cookies()):
+            send_text(chat_id, "✅ 小红书当前已授权！点「🧰 更多 → 📕 同步小红书」或发 /sync_xhs 即可按需同步。")
+            return
+        sess = xhs.auth_begin()
+        if not sess.ok:
+            send_text(
+                chat_id,
+                f"发起小红书扫码失败：{sess.error}\n也可以直接发 `/xhs_cookie a1=...; web_session=...` 粘贴浏览器 Cookie。",
+            )
+            return
+        if not send_image_file(chat_id, sess.qr_image_path):
+            send_text(chat_id, "二维码上传失败，请检查飞书 im:resource 权限。")
+            return
+        send_text(chat_id, "用小红书 App 扫上面二维码登录，扫完等几秒自动生效。")
+
+        for _ in range(60):
+            time.sleep(2)
+            status, new_cookies = xhs.auth_poll(sess)
+            if status == "ok" and new_cookies:
+                store.kv_set("xhs_cookies", json.dumps(new_cookies))
+                _init_xhs_baseline(new_cookies)
+                send_text(
+                    chat_id,
+                    "✅ 小红书授权成功！\n为防风控不做自动轮询，以后在小红书点完 ⭐ 后，点底部「🧰 更多 → 📕 同步小红书」或发 /sync_xhs 即可一键同步新增收藏。",
+                )
+                return
+            if status == "failed":
+                send_text(
+                    chat_id,
+                    "小红书扫码未完成或触发验证。你也可以在电脑浏览器复制 Cookie 后发 `/xhs_cookie a1=...; web_session=...`。",
+                )
+                return
+        send_text(chat_id, "小红书二维码已超时，需要时再发 /xhs 即可。")
+    finally:
+        _xhs_auth_lock.release()
+
+
+def _save_xhs_cookie_cmd(chat_id: str, raw_cookie: str):
+    cookies = xhs.parse_cookie_str(raw_cookie)
+    if not cookies.get("web_session"):
+        send_text(chat_id, "格式不对，请发送：`/xhs_cookie a1=xxx; web_session=xxx`")
+        return
+    if not xhs.check_login(cookies):
+        send_text(chat_id, "这个 Cookie 无效或已过期，请重新从小红书网页版复制。")
+        return
+    store.kv_set("xhs_cookies", json.dumps(cookies))
+    _init_xhs_baseline(cookies)
+    send_text(chat_id, "✅ 小红书 Cookie 已生效！（建议顺手撤回上面那条带 Cookie 的消息）\n以后点「🧰 更多 → 📕 同步小红书」或发 /sync_xhs 即可同步新增收藏。")
+
+
+def _send_accounts_card(chat_id: str):
+    dy_ok = bool(store.kv_get("douyin_chat_id")) and not bool(store.kv_get("douyin_auth_notified"))
+    bili_ok = bool(_bili_cookies()) and not bool(store.kv_get("bili_auth_notified"))
+    xhs_ok = bool(_xhs_cookies())
+    send_card(chat_id, C.accounts_card(dy_ok, bili_ok, xhs_ok))
+
+
 def sync_all_manual(chat_id: str):
     sync_douyin_favorites(manual=True, chat_id=chat_id)
     if _bili_cookies():
@@ -513,6 +666,14 @@ def _handle_message_bg(msg, open_id: str | None):
         _pool.submit(_start_douyin_login, msg.chat_id)
     elif r.special == "bili_auth":
         _pool.submit(_start_bili_login, msg.chat_id)
+    elif r.special == "xhs_auth":
+        _pool.submit(_start_xhs_login, msg.chat_id)
+    elif r.special == "xhs_cookie":
+        _pool.submit(_save_xhs_cookie_cmd, msg.chat_id, r.text)
+    elif r.special == "sync_xhs":
+        _pool.submit(sync_xhs_favorites, msg.chat_id)
+    elif r.special == "accounts":
+        _pool.submit(_send_accounts_card, msg.chat_id)
     elif r.special == "sync_all":
         _pool.submit(sync_all_manual, msg.chat_id)
     elif r.view:
@@ -546,17 +707,34 @@ def _handle_menu_bg(open_id: str, view: str):
         store.bind_user(CH, open_id, res.chat_id)
 
 
+def _handle_menu_special_bg(open_id: str, special: str):
+    chat_id = store.chat_for_user(CH, open_id)
+    if not chat_id:
+        res = _send_raw(open_id, "open_id", "text", {"text": "正在处理…"})
+        if not (res and res.chat_id):
+            return
+        chat_id = res.chat_id
+        store.bind_user(CH, open_id, chat_id)
+    if special == "sync_xhs":
+        sync_xhs_favorites(chat_id)
+    elif special == "sync_all":
+        sync_all_manual(chat_id)
+    elif special == "accounts":
+        _send_accounts_card(chat_id)
+
+
 def on_bot_menu(data: P2ApplicationBotMenuV6) -> None:
     key = data.event.event_key or ""
-    view = MENU_VIEW_MAP.get(key)
-    if not view:
-        log.info("unknown bot menu key: %s", key)
-        return
     op = data.event.operator
     open_id = op.operator_id.open_id if op and op.operator_id else None
     if not open_id:
         return
-    _pool.submit(_handle_menu_bg, open_id, view)
+    if key in MENU_VIEW_MAP:
+        _pool.submit(_handle_menu_bg, open_id, MENU_VIEW_MAP[key])
+    elif key in MENU_SPECIAL_MAP:
+        _pool.submit(_handle_menu_special_bg, open_id, MENU_SPECIAL_MAP[key])
+    else:
+        log.info("unknown bot menu key: %s", key)
 
 
 def _card_resp(card: dict | None = None, toast: str | None = None, toast_type: str = "success"):
@@ -583,6 +761,17 @@ def _dispatch_card_action(data: P2CardActionTrigger) -> P2CardActionTriggerRespo
         store.bind_user(CH, data.event.operator.open_id, chat_id)
 
     action = v.get("action", "")
+
+    # —— 账号授权快捷按钮 ——
+    if action == "auth_douyin":
+        _pool.submit(_start_douyin_login, chat_id)
+        return _card_resp(toast="正在生成抖音授权码…", toast_type="info")
+    if action == "auth_bili":
+        _pool.submit(_start_bili_login, chat_id)
+        return _card_resp(toast="正在生成 B 站二维码…", toast_type="info")
+    if action == "auth_xhs":
+        _pool.submit(_start_xhs_login, chat_id)
+        return _card_resp(toast="正在生成小红书二维码…", toast_type="info")
 
     # —— 导航 & 翻页 & 展开 ——
     if action == "nav":
