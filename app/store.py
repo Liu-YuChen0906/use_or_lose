@@ -184,8 +184,9 @@ class Store:
         self, channel: str, chat_id: str, url: str, platform: str, title: str, raw_text: str = ""
     ) -> tuple[Item, bool]:
         """直接按已解析好的字段入库（用于抖音收藏夹同步）。返回 (item, is_duplicate)。"""
+        # 同步接口有回看重叠窗口，按全部状态去重，避免刚看完/扔掉的又被拉回来
         dup = self.db.execute(
-            "SELECT * FROM items WHERE channel=? AND chat_id=? AND url=? AND status IN ('active','asking')",
+            "SELECT * FROM items WHERE channel=? AND chat_id=? AND url=?",
             (channel, chat_id, url),
         ).fetchone()
         if dup:
