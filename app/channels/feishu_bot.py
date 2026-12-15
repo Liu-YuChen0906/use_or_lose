@@ -176,8 +176,8 @@ def schedule_unlock(item: Item, delay: float | None = None):
 
 
 def _prefetch_transcript(item: Item):
-    """收下抖音链接后，后台静默缓存官方逐字稿，不打扰用户。"""
-    if item.platform != "抖音" or not douyin.is_available():
+    """收下抖音链接后，后台静默缓存逐字稿（需开启 ENABLE_DIGEST）。"""
+    if not config.ENABLE_DIGEST or item.platform != "抖音" or not douyin.is_available():
         return
     res = douyin.fetch_transcript(item.url)
     if res.text:
@@ -190,8 +190,13 @@ def _prefetch_transcript(item: Item):
 
 
 def _ensure_digest(item: Item) -> Item:
-    """第 3 次及以上追问时，如果有逐字稿且配了 LLM，自动压成 30 秒精华版。"""
-    if item.keep_count < config.REASON_REQUIRED_AFTER or item.summary or not llm.is_configured():
+    """第 3 次及以上追问时，若开启 ENABLE_DIGEST 且有逐字稿，自动压成 30 秒精华版。"""
+    if (
+        not config.ENABLE_DIGEST
+        or item.keep_count < config.REASON_REQUIRED_AFTER
+        or item.summary
+        or not llm.is_configured()
+    ):
         return item
     transcript = item.transcript
     if not transcript and item.platform == "抖音" and douyin.is_available():
@@ -273,7 +278,7 @@ def sync_douyin_favorites(manual: bool = False, chat_id: str | None = None):
 
 def _start_douyin_login(chat_id: str):
     if not douyin.is_available():
-        send_text(chat_id, "服务器还没装 douyin-open-cli，无法拉取抖音文稿。")
+        send_text(chat_id, "服务器还没装 douyin-open-cli，无法同步抖音收藏夹。")
         return
     if not _douyin_auth_lock.acquire(blocking=False):
         send_text(chat_id, "已经有一轮抖音扫码在进行中，扫刚才那张码就行。")
@@ -304,7 +309,7 @@ def _start_douyin_login(chat_id: str):
                 _bind_douyin_sync(chat_id)
                 send_text(
                     chat_id,
-                    "✅ 抖音授权成功！\n以后你在抖音里点的每一条新收藏，都会自动同步到这里开始倒计时，拖到第 3 次时帮你压成 30 秒精华版。\n发 /sync 可以立刻手动同步一次。",
+                    "✅ 抖音授权成功！\n以后你在抖音里点的每一条新收藏，都会自动同步到这里开始倒计时。\n发 /sync 可以立刻手动同步一次。",
                 )
                 return
             if status == "failed":

@@ -44,7 +44,8 @@ DOUYIN_CLI_BIN = os.getenv("DOUYIN_CLI_BIN", "douyin-open-cli")
 DOUYIN_CLI_TIMEOUT = int(os.getenv("DOUYIN_CLI_TIMEOUT", 20))
 DOUYIN_SYNC_SECONDS = int(os.getenv("DOUYIN_SYNC_SECONDS", 60))
 
-# —— LLM 压缩（可选，OpenAI 兼容接口，默认 DeepSeek） ——
+# —— LLM 30 秒精华压缩（预留开关，默认关闭；待接入第三方视频解析 + 云端 ASR 后开启） ——
+ENABLE_DIGEST = os.getenv("ENABLE_DIGEST", "false").lower() in ("1", "true", "yes")
 LLM_API_KEY = os.getenv("LLM_API_KEY", "")
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.deepseek.com/v1").rstrip("/")
 LLM_MODEL = os.getenv("LLM_MODEL", "deepseek-chat")

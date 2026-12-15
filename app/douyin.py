@@ -98,7 +98,12 @@ class TranscriptResult:
 
 
 def fetch_transcript(url: str) -> TranscriptResult:
-    """调用官方 douyin-open-cli 获取公开视频的逐字稿。"""
+    """获取抖音视频逐字稿（扩展接口）。
+
+    说明：官方 douyin-open-cli 的 `video text` 目前仅允许查询自己发布的视频，
+    他人视频会返回 err_no=28001007。后续如需支持任意公开视频，在此函数内替换为
+    「第三方视频音频解析 API + 云端 ASR」即可，上层 LLM 压缩与追问流程无需改动。
+    """
     if not is_available():
         return TranscriptResult(error="CLI_NOT_FOUND")
     vid = extract_video_id(url)
