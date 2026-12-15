@@ -162,18 +162,26 @@ class LifecycleTest(unittest.TestCase):
         from app import douyin
 
         raw = {
-            "list": [
-                {
-                    "item_id": "7321456789012345678",
-                    "title": "大厂产品经理面试高频题",
-                    "collect_time": 1734200000,
-                }
-            ]
+            "data": {
+                "Items": [
+                    {
+                        "ItemInfo": {
+                            "BaseInfo": {
+                                "Id": 7321456789012345678,
+                                "ItemTitle": "大厂产品经理面试高频题",
+                            },
+                            "ShareInfo": {
+                                "Url": "https://www.douyin.com/video/7321456789012345678",
+                            },
+                        }
+                    }
+                ]
+            }
         }
         items = [douyin._parse_favorite(x) for x in douyin._extract_favorite_list(raw)]
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0].url, "https://www.douyin.com/video/7321456789012345678")
-        self.assertEqual(items[0].collect_time_us, 1734200000 * 1_000_000)
+        self.assertEqual(items[0].title, "大厂产品经理面试高频题")
 
         saved, dup = self.s.save_direct(self.ch, self.chat, items[0].url, "抖音", items[0].title)
         self.assertFalse(dup)

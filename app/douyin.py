@@ -178,7 +178,7 @@ def _extract_favorite_list(data) -> list[dict]:
     if isinstance(data, list):
         return [x for x in data if isinstance(x, dict)]
     if isinstance(data, dict):
-        for k in ("list", "items", "videos", "aweme_list", "collect_list", "data"):
+        for k in ("Items", "list", "items", "videos", "aweme_list", "collect_list", "data"):
             v = data.get(k)
             if isinstance(v, list):
                 return [x for x in v if isinstance(x, dict)]
@@ -190,40 +190,46 @@ def _extract_favorite_list(data) -> list[dict]:
 
 
 def _parse_favorite(raw: dict) -> FavoriteItem | None:
+    info = raw.get("ItemInfo") if isinstance(raw.get("ItemInfo"), dict) else raw
+    base = info.get("BaseInfo") if isinstance(info.get("BaseInfo"), dict) else info
+    share = info.get("ShareInfo") if isinstance(info.get("ShareInfo"), dict) else {}
+
     vid = str(
-        raw.get("item_id")
-        or raw.get("video_id")
-        or raw.get("aweme_id")
-        or raw.get("ItemId")
-        or raw.get("VideoId")
-        or raw.get("id")
+        base.get("Id")
+        or base.get("item_id")
+        or base.get("video_id")
+        or base.get("aweme_id")
+        or base.get("ItemId")
+        or base.get("VideoId")
+        or base.get("id")
         or ""
     ).strip()
     url = str(
-        raw.get("share_url")
-        or raw.get("ShareUrl")
-        or raw.get("url")
-        or raw.get("video_url")
+        share.get("Url")
+        or base.get("share_url")
+        or base.get("ShareUrl")
+        or base.get("url")
+        or base.get("video_url")
         or (f"https://www.douyin.com/video/{vid}" if vid else "")
     ).strip()
     if not url:
         return None
     title = str(
-        raw.get("title")
-        or raw.get("Title")
-        or raw.get("desc")
-        or raw.get("Desc")
-        or raw.get("caption")
+        base.get("ItemTitle")
+        or base.get("Caption")
+        or base.get("Desc")
+        or base.get("title")
+        or base.get("Title")
+        or base.get("desc")
+        or base.get("caption")
         or ""
     ).strip()
     title = re.sub(r"\s+", " ", title)
     if not title:
         title = f"抖音视频 {vid[-6:]}" if vid else "一条抖音"
     ts = int(
-        raw.get("collect_time")
-        or raw.get("CollectTime")
-        or raw.get("create_time")
-        or raw.get("CreateTime")
+        base.get("collect_time")
+        or base.get("CollectTime")
         or 0
     )
     # 兼容秒 / 毫秒 / 微秒，统一折算为微秒
