@@ -254,35 +254,65 @@ def _extract_item_ids(data) -> list[str]:
     return []
 
 
-def fetch_favorites(min_time_us: int = 0, count: int = 10) -> FavoritesResult:
-    """调用 douyin-open-cli user favorites 增量拉取抖音收藏作品。"""
+def _extract_paging(data) -> tuple[bool, int]:
+    """提取 HasMore 和 Cursor（微秒），用于分页拉全同一分钟内超过 30 条的收藏。"""
+    if isinstance(data, dict):
+        if "HasMore" in data or "Cursor" in data:
+            return bool(data.get("HasMore")), int(data.get("Cursor") or 0)
+        if isinstance(data.get("data"), dict):
+            return _extract_paging(data["data"])
+    return False, 0
+
+
+def fetch_favorites(min_time_us: int = 0, count: int = 30, max_pages: int = 5) -> FavoritesResult:
+    """调用 douyin-open-cli user favorites 增量拉取抖音收藏作品（支持自动翻页）。"""
     if not is_available():
         return FavoritesResult(items=[], error="CLI_NOT_FOUND")
-    args = ["user", "favorites", "--count", str(max(1, min(count, 30)))]
-    if min_time_us > 0:
-        args.extend(["--min-time", str(min_time_us)])
-    res = _run_cli(*args)
-    if not res.get("ok"):
-        err = res.get("error") or {}
-        code = str(err.get("code") or "")
-        if code in ("AUTH_REQUIRED", "TOKEN_MISSING", "CREDENTIALS_MISSING"):
-            return FavoritesResult(items=[], auth_required=True, error=code)
-        return FavoritesResult(items=[], error=f"{code}: {err.get('message', '')}".strip(": "))
+    per_page = max(1, min(count, 30))
+    all_items: list[FavoriteItem] = []
+    seen_ids: set[str] = set()
+    max_time_us = 0
 
-    raw_data = res.get("data")
-    raw_list = _extract_favorite_list(raw_data)
-    if raw_list:
-        log.info("[douyin] favorites sample keys: %s", list(raw_list[0].keys()))
-    items = [it for r in raw_list if (it := _parse_favorite(r)) is not None]
-    seen_ids = {it.video_id for it in items if it.video_id}
-    # 兜底：被抖音从 Items 详情里筛掉的作品，仍用 ItemIds 里的 ID 收进来
-    for vid in _extract_item_ids(raw_data):
-        if vid not in seen_ids:
-            items.append(
-                FavoriteItem(
-                    video_id=vid,
-                    title=f"版权限制视频{vid[-4:]}",
-                    url=f"https://www.douyin.com/video/{vid}",
-                )
+    for _ in range(max_pages):
+        args = ["user", "favorites", "--count", str(per_page)]
+        if min_time_us > 0:
+            args.extend(["--min-time", str(min_time_us)])
+        if max_time_us > 0:
+            args.extend(["--max-time", str(max_time_us)])
+        res = _run_cli(*args)
+        if not res.get("ok"):
+            err = res.get("error") or {}
+            code = str(err.get("code") or "")
+            if code in ("AUTH_REQUIRED", "TOKEN_MISSING", "CREDENTIALS_MISSING"):
+                return FavoritesResult(items=all_items, auth_required=True, error=code)
+            return FavoritesResult(
+                items=all_items, error=f"{code}: {err.get('message', '')}".strip(": ")
             )
-    return FavoritesResult(items=items)
+
+        raw_data = res.get("data")
+        raw_list = _extract_favorite_list(raw_data)
+        for r in raw_list:
+            it = _parse_favorite(r)
+            if it and (not it.video_id or it.video_id not in seen_ids):
+                all_items.append(it)
+                if it.video_id:
+                    seen_ids.add(it.video_id)
+        # 兜底：被抖音从 Items 详情里筛掉的作品，仍用 ItemIds 里的 ID 收进来
+        for vid in _extract_item_ids(raw_data):
+            if vid not in seen_ids:
+                seen_ids.add(vid)
+                all_items.append(
+                    FavoriteItem(
+                        video_id=vid,
+                        title=f"版权限制视频{vid[-4:]}",
+                        url=f"https://www.douyin.com/video/{vid}",
+                    )
+                )
+
+        has_more, cursor = _extract_paging(raw_data)
+        # 无 min_time_us 时只拉首页（不倒灌全部历史）；有 min_time_us 时翻页拉全时间窗口
+        if not (min_time_us > 0 and has_more and cursor > min_time_us and cursor != max_time_us):
+            break
+        max_time_us = cursor
+
+    return FavoritesResult(items=all_items)

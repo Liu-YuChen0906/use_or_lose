@@ -233,8 +233,8 @@ def sync_douyin_favorites(manual: bool = False, chat_id: str | None = None):
     last_us = int(store.kv_get("douyin_last_sync_us") or 0)
     # 回看 3 分钟重叠窗口，避免抖音后端索引延迟导致刚收藏的视频漏同步（靠 save_direct 去重）
     query_min_us = max(0, last_us - 180 * 1_000_000) if last_us > 0 else 0
-    # 手动 /sync 时如果还没水位线，只拉最新 5 条试水，不把历史全倒进来
-    count = 5 if (manual and last_us == 0) else 20
+    # 手动 /sync 时如果还没水位线，只拉最新 5 条试水；正常同步按每页 30 条自动翻页拉全
+    count = 5 if (manual and last_us == 0) else 30
     res = douyin.fetch_favorites(min_time_us=query_min_us, count=count)
     if res.auth_required:
         if manual:
