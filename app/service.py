@@ -13,9 +13,12 @@ class Outcome:
     item: Item | None = None
 
 
-def decide(store: Store, item_id: int, chat_id: str, action: str) -> Outcome:
+def decide(
+    store: Store, item_id: int, chat_id: str, action: str, *, allow_active: bool = False
+) -> Outcome:
     item = store.get(item_id)
-    if not item or item.chat_id != chat_id or item.status != "asking":
+    valid = ("active", "asking") if (allow_active and action in ("done", "drop")) else ("asking",)
+    if not item or item.chat_id != chat_id or item.status not in valid:
         return Outcome(M.not_actionable(), final=True)
     if action == "done":
         item = store.archive(item_id)
@@ -35,7 +38,9 @@ def decide(store: Store, item_id: int, chat_id: str, action: str) -> Outcome:
 @dataclass
 class TextReply:
     text: str
-    kept_item: Item | None = None  # 通过写理由续命的那条，渠道层可据此收起旧卡片按钮
+    kept_item: Item | None = None   # 通过写理由续命的那条，渠道层可据此收起旧卡片按钮
+    saved_item: Item | None = None  # 新收下的那条，渠道层可附带分类按钮
+    view: str | None = None         # 触发卡片页面：list / categories / archived / stats
 
 
 def handle_text(store: Store, channel: str, chat_id: str, text: str) -> TextReply:
@@ -43,15 +48,21 @@ def handle_text(store: Store, channel: str, chat_id: str, text: str) -> TextRepl
     cmd = text.split()[0].lower() if text else ""
     if cmd in ("/start", "/help", "help", "帮助"):
         return TextReply(M.help_text())
-    if cmd in ("/list", "list", "列表"):
-        return TextReply(M.list_text(store.list_open(channel, chat_id)))
+    if cmd in ("/list", "list", "列表", "收藏", "我的收藏"):
+        return TextReply(M.list_text(store.list_open(channel, chat_id)), view="list")
+    if cmd in ("/cat", "/categories", "分类"):
+        return TextReply("", view="categories")
+    if cmd in ("/archive", "/archived", "归档", "已归档"):
+        return TextReply("", view="archived")
     if cmd in ("/stats", "stats", "战绩"):
-        return TextReply(M.stats_text(store.stats(channel, chat_id)))
+        return TextReply(M.stats_text(store.stats(channel, chat_id)), view="stats")
 
     # 正在等"留下理由"？那这句话就是理由（除非它其实是一条新链接）
     item, dup = store.save(channel, chat_id, text)
     if item:
-        return TextReply(M.duplicate(item) if dup else M.saved(item))
+        if dup:
+            return TextReply(M.duplicate(item))
+        return TextReply(M.saved(item), saved_item=item)
     pending = store.pop_pending_reason(channel, chat_id)
     if pending:
         kept = store.keep(pending.id, reason=text)

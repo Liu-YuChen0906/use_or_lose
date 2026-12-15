@@ -1,7 +1,7 @@
 """飞书渠道：长连接（WebSocket）模式，本机直接跑，不需要公网回调地址。
 
 线程模型：
-- 主线程：飞书长连接，接收消息 & 卡片按钮回调
+- 主线程：飞书长连接，接收消息、底部菜单点击、卡片按钮回调
 - 后台线程：调度器，每 TICK_SECONDS 扫一次到期 / 超时
 - Timer 线程：延迟解锁「留下」按钮
 """
@@ -12,6 +12,7 @@ import time
 from collections import OrderedDict
 
 import lark_oapi as lark
+from lark_oapi.api.application.v6 import P2ApplicationBotMenuV6
 from lark_oapi.api.im.v1 import (
     CreateMessageRequest,
     CreateMessageRequestBody,
@@ -28,40 +29,29 @@ from .. import config
 from .. import messages as M
 from ..service import decide, handle_text
 from ..store import Item, Store
+from . import feishu_cards as C
 
 CH = "feishu"
 log = logging.getLogger(CH)
 store = Store()
 client: lark.Client | None = None
 
-
-# —— 卡片 ——
-def _btn(text: str, type_: str, **extra) -> dict:
-    return {"tag": "button", "text": {"tag": "plain_text", "content": text}, "type": type_, **extra}
-
-
-def build_card(text: str, item: Item | None = None, unlocked: bool = False) -> dict:
-    elements: list[dict] = [{"tag": "div", "text": {"tag": "plain_text", "content": text}}]
-    if item:
-        actions = [
-            _btn("🔗 打开看看", "default", url=item.url),
-            _btn("✅ 看完了", "primary", value={"action": "done", "item_id": item.id}),
-            _btn("🗑 不要了", "danger", value={"action": "drop", "item_id": item.id}),
-        ]
-        if unlocked:
-            actions.append(_btn("📌 留下", "default", value={"action": "keep", "item_id": item.id}))
-        elements.append({"tag": "action", "actions": actions})
-    return {"config": {"wide_screen_mode": True, "update_multi": True}, "elements": elements}
+MENU_VIEW_MAP = {
+    "menu_list": "list",
+    "menu_categories": "categories",
+    "menu_archived": "archived",
+    "menu_stats": "stats",
+}
 
 
 # —— 发送 / 更新 ——
-def send(chat_id: str, msg_type: str, content: dict) -> str | None:
+def _send_raw(receive_id: str, receive_id_type: str, msg_type: str, content: dict):
     req = (
         CreateMessageRequest.builder()
-        .receive_id_type("chat_id")
+        .receive_id_type(receive_id_type)
         .request_body(
             CreateMessageRequestBody.builder()
-            .receive_id(chat_id)
+            .receive_id(receive_id)
             .msg_type(msg_type)
             .content(json.dumps(content, ensure_ascii=False))
             .build()
@@ -72,11 +62,20 @@ def send(chat_id: str, msg_type: str, content: dict) -> str | None:
     if not resp.success():
         log.warning("send failed: %s %s", resp.code, resp.msg)
         return None
-    return resp.data.message_id
+    return resp.data
+
+
+def send(chat_id: str, msg_type: str, content: dict) -> str | None:
+    data = _send_raw(chat_id, "chat_id", msg_type, content)
+    return data.message_id if data else None
 
 
 def send_text(chat_id: str, text: str):
     send(chat_id, "text", {"text": text})
+
+
+def send_card(chat_id: str, card: dict) -> str | None:
+    return send(chat_id, "interactive", card)
 
 
 def patch_card(message_id: str, card: dict) -> bool:
@@ -95,9 +94,21 @@ def patch_card(message_id: str, card: dict) -> bool:
 
 
 def close_prompt(item: Item, text: str):
-    if item.prompt_msg_id and patch_card(item.prompt_msg_id, build_card(text)):
+    if item.prompt_msg_id and patch_card(item.prompt_msg_id, C.prompt_card(text)):
         return
     send_text(item.chat_id, text)
+
+
+# —— 页面渲染 ——
+def render_view(chat_id: str, view: str, page: int = 0, category: str = "") -> dict:
+    if view == "categories":
+        return C.categories_card(store.category_counts(CH, chat_id))
+    if view == "archived":
+        return C.archived_card(store.list_archived(CH, chat_id), page=page)
+    if view == "stats":
+        return C.stats_card(store.stats(CH, chat_id))
+    cat_arg = category if category else None
+    return C.list_card(store.list_open(CH, chat_id, category=cat_arg), page=page, category=category)
 
 
 # —— 调度 ——
@@ -107,7 +118,7 @@ def unlock(item_id: int):
         return
     patch_card(
         item.prompt_msg_id,
-        build_card(M.prompt(item) + "\n\n" + M.unlocked_hint(), item, unlocked=True),
+        C.prompt_card(M.prompt(item) + "\n\n" + M.unlocked_hint(), item, unlocked=True),
     )
 
 
@@ -119,7 +130,7 @@ def schedule_unlock(item: Item, delay: float | None = None):
 
 def tick():
     for item in store.due_items(CH):
-        mid = send(item.chat_id, "interactive", build_card(M.prompt(item), item, unlocked=False))
+        mid = send_card(item.chat_id, C.prompt_card(M.prompt(item), item, unlocked=False))
         if not mid:
             continue
         store.mark_asking(item.id, mid)
@@ -152,6 +163,11 @@ def on_message(data: P2ImMessageReceiveV1) -> None:
     if len(_seen) > 1000:
         _seen.popitem(last=False)
 
+    sender = data.event.sender
+    open_id = sender.sender_id.open_id if sender and sender.sender_id else None
+    if open_id and msg.chat_type == "p2p":
+        store.bind_user(CH, open_id, msg.chat_id)
+
     if msg.message_type != "text":
         send_text(msg.chat_id, M.no_link())
         return
@@ -161,22 +177,111 @@ def on_message(data: P2ImMessageReceiveV1) -> None:
     if r.kept_item:
         close_prompt(r.kept_item, r.text)
         send_text(msg.chat_id, "记下了。")
+    elif r.saved_item:
+        cats = store.list_categories(CH, msg.chat_id)
+        send_card(msg.chat_id, C.saved_card(r.saved_item, cats))
+    elif r.view:
+        send_card(msg.chat_id, render_view(msg.chat_id, r.view))
     else:
         send_text(msg.chat_id, r.text)
+
+
+def on_bot_menu(data: P2ApplicationBotMenuV6) -> None:
+    key = data.event.event_key or ""
+    view = MENU_VIEW_MAP.get(key)
+    if not view:
+        log.info("unknown bot menu key: %s", key)
+        return
+    op = data.event.operator
+    open_id = op.operator_id.open_id if op and op.operator_id else None
+    if not open_id:
+        return
+    chat_id = store.chat_for_user(CH, open_id)
+    if chat_id:
+        send_card(chat_id, render_view(chat_id, view))
+        return
+    # 还没发过消息就直接点底部菜单：用 open_id 发，顺便记住 chat_id
+    res = _send_raw(open_id, "open_id", "interactive", render_view("", view))
+    if res and res.chat_id:
+        store.bind_user(CH, open_id, res.chat_id)
+
+
+def _card_resp(card: dict | None = None, toast: str | None = None, toast_type: str = "success"):
+    resp: dict = {}
+    if toast:
+        resp["toast"] = {"type": toast_type, "content": toast}
+    if card:
+        resp["card"] = {"type": "raw", "data": card}
+    return P2CardActionTriggerResponse(resp)
 
 
 def on_card_action(data: P2CardActionTrigger) -> P2CardActionTriggerResponse:
     v = data.event.action.value or {}
     chat_id = data.event.context.open_chat_id
-    out = decide(store, int(v.get("item_id", 0)), chat_id, v.get("action", ""))
-    resp: dict = {}
+    if data.event.operator and data.event.operator.open_id and chat_id:
+        store.bind_user(CH, data.event.operator.open_id, chat_id)
+
+    action = v.get("action", "")
+
+    # —— 导航 & 翻页 ——
+    if action == "nav":
+        return _card_resp(card=render_view(chat_id, v.get("view", "list")))
+    if action == "list_page":
+        return _card_resp(card=render_view(chat_id, "list", int(v.get("page", 0)), v.get("cat", "")))
+    if action == "arch_page":
+        return _card_resp(card=render_view(chat_id, "archived", int(v.get("page", 0))))
+
+    # —— 分类 ——
+    if action == "saved_cat":
+        item = store.set_category(int(v.get("item_id", 0)), chat_id, v.get("cat", "") or None)
+        if not item:
+            return _card_resp(toast="找不到这条收藏", toast_type="warning")
+        cats = store.list_categories(CH, chat_id)
+        return _card_resp(card=C.saved_card(item, cats), toast=f"已归类：{item.category}")
+
+    if action == "pick_cat":
+        item = store.get(int(v.get("item_id", 0)))
+        if not item or item.chat_id != chat_id:
+            return _card_resp(
+                card=render_view(chat_id, "list", int(v.get("page", 0)), v.get("cat", "")),
+                toast="这条收藏已经不在列表里了",
+                toast_type="info",
+            )
+        cats = store.list_categories(CH, chat_id)
+        return _card_resp(
+            card=C.pick_category_card(item, cats, int(v.get("page", 0)), v.get("cat", ""))
+        )
+
+    if action == "set_cat":
+        new_cat = v.get("new_cat", "") or None
+        item = store.set_category(int(v.get("item_id", 0)), chat_id, new_cat)
+        toast = f"已归类：{new_cat}" if (item and new_cat) else "已取消分类"
+        return _card_resp(
+            card=render_view(chat_id, "list", int(v.get("page", 0)), v.get("cat", "")),
+            toast=toast,
+        )
+
+    # —— 列表里的快捷操作（看完 / 不要） ——
+    if action in ("list_done", "list_drop"):
+        act = "done" if action == "list_done" else "drop"
+        out = decide(store, int(v.get("item_id", 0)), chat_id, act, allow_active=True)
+        if out.item and out.item.prompt_msg_id:
+            threading.Thread(target=close_prompt, args=(out.item, out.text), daemon=True).start()
+        toast = "已归档" if act == "done" else "已扔掉"
+        return _card_resp(
+            card=render_view(chat_id, "list", int(v.get("page", 0)), v.get("cat", "")),
+            toast=toast if out.item else out.text,
+            toast_type="success" if out.item else "info",
+        )
+
+    # —— 追问卡片按钮（看完 / 不要 / 留下） ——
+    out = decide(store, int(v.get("item_id", 0)), chat_id, action)
     if out.ask_reason:
-        resp["toast"] = {"type": "info", "content": "写一句理由给我"}
         threading.Thread(target=send_text, args=(chat_id, out.text), daemon=True).start()
-    elif out.final:
-        resp["toast"] = {"type": "success", "content": "好"}
-        resp["card"] = {"type": "raw", "data": build_card(out.text)}
-    return P2CardActionTriggerResponse(resp)
+        return _card_resp(toast="写一句理由给我", toast_type="info")
+    if out.final:
+        return _card_resp(card=C.prompt_card(out.text), toast="好")
+    return _card_resp()
 
 
 def main():
@@ -193,13 +298,16 @@ def main():
     handler = (
         lark.EventDispatcherHandler.builder("", "")
         .register_p2_im_message_receive_v1(on_message)
+        .register_p2_application_bot_menu_v6(on_bot_menu)
         .register_p2_card_action_trigger(on_card_action)
         .build()
     )
     threading.Thread(target=scheduler_loop, daemon=True).start()
     ws = lark.ws.Client(
-        config.FEISHU_APP_ID, config.FEISHU_APP_SECRET,
-        event_handler=handler, log_level=lark.LogLevel.INFO,
+        config.FEISHU_APP_ID,
+        config.FEISHU_APP_SECRET,
+        event_handler=handler,
+        log_level=lark.LogLevel.INFO,
     )
     log.info("飞书机器人启动中…")
     ws.start()

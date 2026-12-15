@@ -23,6 +23,12 @@ REASON_REQUIRED_AFTER = int(os.getenv("REASON_REQUIRED_AFTER", 2))
 # 调度器多久扫一次到期项
 TICK_SECONDS = int(os.getenv("TICK_SECONDS", 30))
 
+# —— 分类 ——
+DEFAULT_CATEGORIES = ["面经", "简历", "技巧", "行业", "其他"]
+MAX_CATEGORIES = 10
+# 列表页每页几条
+PAGE_SIZE = 5
+
 # —— 存储 ——
 DB_PATH = os.getenv("DB_PATH", str(ROOT / "data" / "saves.db"))
 

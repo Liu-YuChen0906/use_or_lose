@@ -55,6 +55,23 @@ CREATE TABLE IF NOT EXISTS events (
     at      REAL NOT NULL,
     payload TEXT
 );
+
+-- 每个会话自己的分类（首次使用时用预设分类初始化）
+CREATE TABLE IF NOT EXISTS categories (
+    channel  TEXT NOT NULL,
+    chat_id  TEXT NOT NULL,
+    name     TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    PRIMARY KEY (channel, chat_id, name)
+);
+
+-- 用户 → 单聊会话的映射（飞书底部菜单事件只带用户 ID）
+CREATE TABLE IF NOT EXISTS users (
+    channel TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    PRIMARY KEY (channel, user_id)
+);
 """
 
 
@@ -75,6 +92,7 @@ class Item:
     closed_at: float | None
     prompt_msg_id: str | None
     last_reason: str | None
+    category: str | None = None
 
     @property
     def needs_reason(self) -> bool:
@@ -106,6 +124,10 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA busy_timeout=5000")
         self.db.executescript(SCHEMA)
+        # 迁移：v0.1 的库没有 category 列
+        cols = {r["name"] for r in self.db.execute("PRAGMA table_info(items)")}
+        if "category" not in cols:
+            self.db.execute("ALTER TABLE items ADD COLUMN category TEXT")
 
     # —— 内部工具 ——
     def _item(self, row) -> Item | None:
@@ -238,12 +260,95 @@ class Store:
         item = self.get(row["item_id"])
         return item if item and item.status == "asking" else None
 
+    # —— 用户 ↔ 会话映射（给飞书底部菜单用） ——
+    @_locked
+    def bind_user(self, channel: str, user_id: str, chat_id: str):
+        if not (user_id and chat_id):
+            return
+        self.db.execute(
+            "INSERT OR REPLACE INTO users(channel, user_id, chat_id) VALUES (?,?,?)",
+            (channel, user_id, chat_id),
+        )
+
+    @_locked
+    def chat_for_user(self, channel: str, user_id: str) -> str | None:
+        row = self.db.execute(
+            "SELECT chat_id FROM users WHERE channel=? AND user_id=?", (channel, user_id)
+        ).fetchone()
+        return row["chat_id"] if row else None
+
+    # —— 分类 ——
+    @_locked
+    def list_categories(self, channel: str, chat_id: str) -> list[str]:
+        rows = self.db.execute(
+            "SELECT name FROM categories WHERE channel=? AND chat_id=? ORDER BY position",
+            (channel, chat_id),
+        ).fetchall()
+        if not rows:
+            for idx, name in enumerate(config.DEFAULT_CATEGORIES):
+                self.db.execute(
+                    "INSERT OR IGNORE INTO categories(channel, chat_id, name, position) VALUES (?,?,?,?)",
+                    (channel, chat_id, name, idx),
+                )
+            return list(config.DEFAULT_CATEGORIES)
+        return [r["name"] for r in rows]
+
+    @_locked
+    def set_category(self, item_id: int, chat_id: str, category: str | None) -> Item | None:
+        item = self.get(item_id)
+        if not item or item.chat_id != chat_id:
+            return None
+        self.db.execute("UPDATE items SET category=? WHERE id=?", (category, item_id))
+        item = self.get(item_id)
+        self._log(item, "categorized", {"category": category})
+        return item
+
+    @_locked
+    def category_counts(self, channel: str, chat_id: str) -> list[tuple[str, int]]:
+        cats = self.list_categories(channel, chat_id)
+        rows = self.db.execute(
+            "SELECT COALESCE(NULLIF(category, ''), '__none__') AS cat, COUNT(*) n "
+            "FROM items WHERE channel=? AND chat_id=? AND status IN ('active','asking') "
+            "GROUP BY cat",
+            (channel, chat_id),
+        ).fetchall()
+        counts = {r["cat"]: r["n"] for r in rows}
+        result = [(c, counts.get(c, 0)) for c in cats]
+        # 兜底：如果有不在预设里的分类也带上
+        for k, v in counts.items():
+            if k != "__none__" and k not in cats:
+                result.append((k, v))
+        result.append(("__none__", counts.get("__none__", 0)))
+        return result
+
     # —— 查询 ——
     @_locked
-    def list_open(self, channel: str, chat_id: str) -> list[Item]:
+    def list_open(self, channel: str, chat_id: str, category: str | None = None) -> list[Item]:
+        order = "ORDER BY CASE WHEN status='asking' THEN 0 ELSE 1 END, due_at ASC"
+        if category is None:
+            rows = self.db.execute(
+                f"SELECT * FROM items WHERE channel=? AND chat_id=? AND status IN ('active','asking') {order}",
+                (channel, chat_id),
+            ).fetchall()
+        elif category == "__none__":
+            rows = self.db.execute(
+                f"SELECT * FROM items WHERE channel=? AND chat_id=? AND status IN ('active','asking') "
+                f"AND (category IS NULL OR category='') {order}",
+                (channel, chat_id),
+            ).fetchall()
+        else:
+            rows = self.db.execute(
+                f"SELECT * FROM items WHERE channel=? AND chat_id=? AND status IN ('active','asking') "
+                f"AND category=? {order}",
+                (channel, chat_id, category),
+            ).fetchall()
+        return [self._item(r) for r in rows]
+
+    @_locked
+    def list_archived(self, channel: str, chat_id: str) -> list[Item]:
         rows = self.db.execute(
-            "SELECT * FROM items WHERE channel=? AND chat_id=? AND status IN ('active','asking')"
-            " ORDER BY due_at",
+            "SELECT * FROM items WHERE channel=? AND chat_id=? AND status='archived' "
+            "ORDER BY closed_at DESC",
             (channel, chat_id),
         ).fetchall()
         return [self._item(r) for r in rows]
@@ -256,4 +361,15 @@ class Store:
         ).fetchall()
         s = {r["status"]: r["n"] for r in rows}
         s["total"] = sum(s.values())
+        week_ago = time.time() - 7 * 86400
+        w_saved = self.db.execute(
+            "SELECT COUNT(*) n FROM items WHERE channel=? AND chat_id=? AND created_at>=?",
+            (channel, chat_id, week_ago),
+        ).fetchone()["n"]
+        w_done = self.db.execute(
+            "SELECT COUNT(*) n FROM items WHERE channel=? AND chat_id=? AND status='archived' AND closed_at>=?",
+            (channel, chat_id, week_ago),
+        ).fetchone()["n"]
+        s["week_saved"] = w_saved
+        s["week_archived"] = w_done
         return s

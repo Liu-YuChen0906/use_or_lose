@@ -100,6 +100,43 @@ class LifecycleTest(unittest.TestCase):
         self.assertIn("处理过", decide(self.s, item.id, "intruder", "done").text)
         self.assertEqual(self.s.get(item.id).status, "asking")
 
+    def test_categories_archive_and_cards(self):
+        from app.channels import feishu_cards as C
+
+        r1 = handle_text(self.s, self.ch, self.chat, DOUYIN)
+        r2 = handle_text(self.s, self.ch, self.chat, XHS)
+        self.assertIsNotNone(r1.saved_item)
+        self.assertIsNotNone(r2.saved_item)
+
+        cats = self.s.list_categories(self.ch, self.chat)
+        self.assertEqual(cats, config.DEFAULT_CATEGORIES)
+
+        # 给第一条打分类，第二条保持未分类
+        self.s.set_category(r1.saved_item.id, self.chat, "面经")
+        counts = dict(self.s.category_counts(self.ch, self.chat))
+        self.assertEqual(counts["面经"], 1)
+        self.assertEqual(counts["__none__"], 1)
+
+        # 按分类筛选
+        self.assertEqual(len(self.s.list_open(self.ch, self.chat, "面经")), 1)
+        self.assertEqual(len(self.s.list_open(self.ch, self.chat, "__none__")), 1)
+
+        # 列表里直接点「看完了」（即使还没到 asking）
+        out = decide(self.s, r1.saved_item.id, self.chat, "done", allow_active=True)
+        self.assertEqual(out.item.status, "archived")
+        self.assertEqual(len(self.s.list_archived(self.ch, self.chat)), 1)
+
+        # 确认所有卡片都能正常生成 JSON
+        self.assertIn("elements", C.saved_card(r2.saved_item, cats))
+        self.assertIn("elements", C.list_card(self.s.list_open(self.ch, self.chat)))
+        self.assertIn("elements", C.categories_card(self.s.category_counts(self.ch, self.chat)))
+        self.assertIn("elements", C.archived_card(self.s.list_archived(self.ch, self.chat)))
+        self.assertIn("elements", C.stats_card(self.s.stats(self.ch, self.chat)))
+
+        # 用户 <-> 会话映射
+        self.s.bind_user(self.ch, "ou_123", self.chat)
+        self.assertEqual(self.s.chat_for_user(self.ch, "ou_123"), self.chat)
+
 
 if __name__ == "__main__":
     unittest.main()
