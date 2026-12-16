@@ -11,3 +11,7 @@ wheels/
 
 .env
 data/
+
+.DS_Store
+video/
+promo/

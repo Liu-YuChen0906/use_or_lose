@@ -12,6 +12,14 @@
 ![Telegram](https://img.shields.io/badge/Telegram-Bot-26A5E4?style=flat-square&logo=telegram&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
 
+<br/><br/>
+
+<img src="assets/cover_16x9.png" alt="use-or-lose cover" width="760" />
+
+<br/>
+
+<img src="assets/preview.gif" alt="use-or-lose demo preview" width="760" />
+
 </div>
 
 ---
